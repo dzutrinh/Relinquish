@@ -56,6 +56,10 @@ struct RecoveredStats {
             for item in s.items {
                 if legacyRestored || item.restored == true { restored += item.size; back += 1; continue }
                 let stillThere = !emptied && (item.trashed.map { fm.fileExists(atPath: $0) } ?? false)
+                // put back with Finder: gone from the Trash, and the very same file is at its old place again
+                if !stillThere, let id = item.fileID, fileID(item.original) == id {
+                    restored += item.size; back += 1; continue
+                }
                 let area = item.area.flatMap(ScanArea.init(rawValue:)) ?? RecoveredStats.inferArea(item.original)
                 var cat = cats[area] ?? Category(area: area)
                 if stillThere { inTrash += item.size; cat.inTrash += item.size } else { freed += item.size; cat.freed += item.size }

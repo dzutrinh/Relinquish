@@ -81,6 +81,15 @@ final class AppIndex {
         return Tokens.of(base).isDisjoint(with: tokens) ? .none : .weak
     }
 
+    /// Exact running check for one app: its own id (or an id-prefixed helper), or a program running
+    /// from inside its bundle. No word matching: "google" must not tie Gemini to a running Google Drive.
+    func isRunningApp(_ id: String, bundle: String? = nil) -> Bool {
+        let l = id.lowercased()
+        if runIDs.contains(where: { $0 == l || $0.hasPrefix(l + ".") }) { return true }
+        if let b = bundle, processes.anyInside(b) { return true }
+        return false
+    }
+
     func isRunning(_ name: String) -> Bool {
         let base = AppIndex.stripExt(name)
         let l = base.lowercased()
@@ -93,7 +102,9 @@ final class AppIndex {
         return !Tokens.of(base).isDisjoint(with: runTokens)
     }
 
-    func isApple(_ name: String) -> Bool {
+    /// `daemonNames`: also treat lowercase names ending in "d"/"agent" as macOS daemons (scans only;
+    /// the Uninstall panel matches a chosen app's own name, like "discord", and must not).
+    func isApple(_ name: String, daemonNames: Bool = true) -> Bool {
         let l = AppIndex.stripExt(name).lowercased()
         if Rules.applePrefixes.contains(where: { l.hasPrefix($0) }) { return true }
         let n = Tokens.normalize(l)
@@ -101,14 +112,15 @@ final class AppIndex {
         if Rules.appleNames.contains(n) || systemNames.contains(n) { return true }
         if !bare.isEmpty, Rules.appleNames.contains(bare) || systemNames.contains(bare) { return true }
         // daemon-style names: "familycircled", "homeenergyd", "mbuseragent"
-        if l.count >= 5, l.allSatisfy({ $0.isLetter && $0.isLowercase }),
+        if daemonNames, l.count >= 5, l.allSatisfy({ $0.isLetter && $0.isLowercase }),
            l.hasSuffix("d") || l.hasSuffix("agent"), owner(of: l) == .none { return true }
         return false
     }
 
     // MARK: - Live system
 
-    static func live() -> AppIndex {
+    /// `excluding`: app bundles to leave out (the Uninstall panel asks "is this used by any *other* app?").
+    static func live(excluding: Set<String> = []) -> AppIndex {
         let idx = AppIndex()
         let fm = FileManager.default
         let home = NSHomeDirectory()
@@ -134,7 +146,7 @@ final class AppIndex {
                 }
             }
         }
-        for b in bundles where !b.contains("/.Trash/") {
+        for b in bundles where !b.contains("/.Trash/") && !excluding.contains(where: { b == $0 || b.hasPrefix($0 + "/") }) {
             let info = NSDictionary(contentsOfFile: b + "/Contents/Info.plist") as? [String: Any]
             let id = info?["CFBundleIdentifier"] as? String
             var ns = ["CFBundleName", "CFBundleDisplayName", "CFBundleExecutable"].compactMap { info?[$0] as? String }
@@ -155,7 +167,11 @@ final class AppIndex {
         // command-line tools: exact names only, their tokens are too generic
         for d in ["/opt/homebrew/bin", "/opt/homebrew/Cellar", "/opt/homebrew/Caskroom", "/usr/local/bin",
                   home + "/.local/bin", home + "/.cargo/bin"] {
-            let ns = (try? fm.contentsOfDirectory(atPath: d)) ?? []
+            // a command that links into a left-out app (VS Code's `code`) belongs to that app
+            let ns = ((try? fm.contentsOfDirectory(atPath: d)) ?? []).filter { n in
+                let target = ((d + "/" + n) as NSString).resolvingSymlinksInPath
+                return !excluding.contains { target == $0 || target.hasPrefix($0 + "/") }
+            }
             idx.addApp(id: nil, names: ns, system: true)
         }
         if fm.fileExists(atPath: "/opt/homebrew") || fm.fileExists(atPath: "/usr/local/Homebrew") {

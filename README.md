@@ -15,6 +15,7 @@
 - **You pick, always:** nothing is ever selected for you. Before anything moves, a list shows every item you picked, and you can still untick any of them.
 - **Undo:** items go to the Trash, not straight to deletion. **Restore** puts the last cleanup back until the Trash is emptied.
 - **Secure by design:** macOS files, Mail, Messages, Keychains, iCloud and your projects are never scanned. Anything a running app is using is left alone, and every item is checked again right before it moves.
+- **Uninstall apps:** remove an app together with its settings, caches, saved state, login items, background services and helpers. Drop an app on the window to pick it.
 
 ## What it scans
 
@@ -60,7 +61,11 @@ Select the areas to scan in the sidebar; your choice is saved.
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/recovered.png" width="840" alt="Space Recovered: totals, freed versus still in the Trash, a bar per category and every cleanup">
+  <img src="docs/screenshots/recovered.png" width="840" alt="Space Recovered: the total recovered with items, cleanups and top category, a bar and share per category, and every cleanup">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/uninstall.png" width="840" alt="Uninstall Apps: the app list, and an app with its bundle and data grouped, five items ticked">
 </p>
 
 ## Requirements
@@ -96,6 +101,17 @@ This builds the app, installs it to the Applications folder in your home folder,
 
 The **Trash** box at the bottom of the sidebar shows what is in the Trash. **Empty…** deletes it for good after you confirm; after that, earlier cleanups can no longer be restored.
 
+## Uninstall apps
+
+1. **Open Uninstall Apps** in the sidebar. Apps in your Applications folders are listed with their size and when you last used them. Search, or drop an app on the window.
+2. **Pick an app.** Relinquish lists the app and everything it left: settings, caches, logs, saved state, web data, its sandbox container, login items, background services and helpers, also in `/Library`.
+3. **Tick what should go** and press **Uninstall…**. The same confirmation list as for a cleanup shows every item before anything moves.
+
+- Items that carry the app's id are marked **Safe to clean**; folders that only share its name are marked **Review first**. Folders another installed app also uses are not listed.
+- While the app is running, its files are left alone; **Quit** closes it first.
+- If the app comes with its own uninstaller, Relinquish points to it: vendor uninstallers can also remove drivers and system parts outside these folders.
+- Apple's apps and Relinquish itself are not listed. **Restore** brings an uninstalled app back until the Trash is emptied.
+
 ## System-wide leftovers
 
 Items in `/Library` belong to the system, so they show a lock (hover it: *Requires admin privileges*). When you move them, macOS shows its own password dialog once for the whole batch. Relinquish never sees your password, and cancelling the dialog moves nothing.
@@ -115,6 +131,8 @@ Each item is checked again with administrator rights right before it moves: it m
 - **Empty… says it may not control Finder:** allow Relinquish in System Settings → Privacy & Security → Automation, or empty the Trash from Finder.
 - **Finder asks for a password when emptying the Trash:** system-wide items stay owned by the system while they are in the Trash.
 - **Restore says an item is no longer in the Trash:** the Trash was emptied, or the item was moved out of it.
+- **An app's data folder is left alone when uninstalling:** macOS protects some apps' data. Give Relinquish Full Disk Access to include it.
+- **"macOS blocked moving the app":** macOS only lets apps you allow remove other apps. Allow Relinquish in System Settings → Privacy & Security → App Management. When the app itself cannot be moved, its data stays too, so nothing is left half-uninstalled.
 
 ## Uninstall
 

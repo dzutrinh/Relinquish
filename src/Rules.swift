@@ -4,6 +4,8 @@ import Foundation
 enum ScanArea: String, CaseIterable, Identifiable, Codable {
     case appCaches, systemCaches, appLogs, systemLogs, oldVersions
     case leftoverSettings, leftoverData, leftoverWeb, launchAgents, developer, systemLeftovers
+    /// Not a scan area: items of an app removed with the Uninstall panel (counted in Space Recovered).
+    case appRemoval
 
     var id: String { rawValue }
 
@@ -20,6 +22,7 @@ enum ScanArea: String, CaseIterable, Identifiable, Codable {
         case .launchAgents: return "Broken login items"
         case .developer: return "Developer tools"
         case .systemLeftovers: return "System-wide leftovers"
+        case .appRemoval: return "Uninstalled apps"
         }
     }
 
@@ -36,8 +39,12 @@ enum ScanArea: String, CaseIterable, Identifiable, Codable {
         case .launchAgents: return "Login items that start a program that no longer exists."
         case .developer: return "Leftovers of code editors and IDEs (VS Code, Cursor, JetBrains, Xcode, Sublime, Zed…) and build tool caches (npm, Gradle, Maven, Cargo, Go…)."
         case .systemLeftovers: return "Leftovers of removed apps in /Library: caches, logs, data, settings, background services. Moving them asks for your password."
+        case .appRemoval: return "Apps removed with Uninstall, together with their data."
         }
     }
+
+    /// The areas a scan can cover (everything except app removal).
+    static var scannable: [ScanArea] { allCases.filter { $0 != .appRemoval } }
 
     static let defaults: Set<ScanArea> = [.appCaches, .appLogs, .oldVersions, .leftoverSettings,
                                            .leftoverData, .leftoverWeb, .launchAgents, .developer]

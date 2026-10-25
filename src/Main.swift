@@ -8,6 +8,8 @@ enum Entry {
         if args.contains("--report") { CLI.report(all: args.contains("--all")); exit(0) }
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count { CLI.snapshot(args[i + 1]); exit(0) }
         if let i = args.firstIndex(of: "--why"), i + 1 < args.count { CLI.why(args[i + 1]); exit(0) }
+        if let i = args.firstIndex(of: "--find"), i + 1 < args.count { CLI.find(args[i + 1]); exit(0) }
+        if args.contains("--stats") { CLI.stats(); exit(0) }
         RelinquishApp.main()
     }
 }
@@ -20,6 +22,11 @@ struct RelinquishApp: App {
             ContentView(model: model)
                 .frame(minWidth: 980, minHeight: 620)
                 .onAppear { Demo.start(model) }
+                // the Trash can change outside the app (emptied or Put Back in Finder)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    model.refreshStats()
+                    model.refreshTrash()
+                }
         }
         .commands { CommandGroup(replacing: .newItem) {} }
     }
@@ -50,6 +57,39 @@ enum CLI {
             }
         }
         print("\nprotected macOS items: \(r.protectedCount), need admin: \(r.needsAdmin), unreadable: \(r.unreadable)")
+        print("nothing was changed")
+    }
+
+    /// Read-only: the Space Recovered numbers, per cleanup.
+    static func stats() {
+        let s = RecoveredStats.load(from: Cleaner().historyDir)
+        print("recovered \(Fmt.bytes(s.total)), freed \(Fmt.bytes(s.freed)), in Trash \(Fmt.bytes(s.inTrash)), restored \(Fmt.bytes(s.restored))")
+        for x in s.sessions {
+            print("  \(x.id)  items \(x.items)  freed \(Fmt.bytes(x.freed))  inTrash \(Fmt.bytes(x.inTrash))  restored \(Fmt.bytes(x.restored))  state \(x.state)")
+        }
+        print("nothing was changed")
+    }
+
+    /// Read-only: what the Uninstall panel would list for one app.
+    static func find(_ path: String) {
+        guard let app = InstalledApp(url: URL(fileURLWithPath: path)) else { print("not an app"); return }
+        let others = AppIndex.live(excluding: [app.url.path])
+        let running = others.isRunningApp(app.bundleID, bundle: app.url.path)
+        let items = AppFinder.live.related(to: app, others: others, running: running)
+        let full = AppIndex.live()
+        let open = PathSet.openFiles(under: FS.openFileRoots)
+        let cleaner = Cleaner()
+        print("\(app.name) \(app.version) (\(app.bundleID))\(running ? " — running" : "")")
+        for c in items {
+            let size = (FS.size(of: c.url).map(Fmt.bytes) ?? "?").padding(toLength: 10, withPad: " ", startingAt: 0)
+            let why = c.admin ? cleaner.adminRefusal(c, index: full) : cleaner.refusal(c, index: full, open: open)
+            print("  \(size) \(c.tier == .safe ? "safe  " : c.tier == .review ? "review" : "alone ")\(c.admin ? " [admin]" : "") \(c.displayPath)"
+                  + "  -> " + (why.map { "refused: \($0)" } ?? "would move"))
+        }
+        if ProcessInfo.processInfo.environment["LC_DEBUG"] != nil {
+            let o = AppIndex.live(excluding: [app.url.path])
+            for n in app.names { print("debug \(n): apple=\(o.isApple(n)) owner=\(o.owner(of: n)) names=\(o.names.contains(Tokens.normalize(n))) sys=\(o.systemNames.contains(Tokens.normalize(n)))") }
+        }
         print("nothing was changed")
     }
 
@@ -84,7 +124,7 @@ enum CLI {
     }
 }
 
-/// Screenshot modes, never used in normal runs: LC_DEMO=welcome|scan|selected|confirm|admin|dev|recovered|banner
+/// Screenshot modes, never used in normal runs: LC_DEMO=welcome|scan|selected|confirm|admin|dev|recovered|uninstall|uninstall-pick|banner
 /// opens the window in that state ("banner" shows a made-up cleanup report; nothing is moved).
 /// LC_SHOT=<png> photographs the window after LC_SHOT_DELAY seconds (default 9) and quits.
 enum Demo {
@@ -101,6 +141,28 @@ enum Demo {
         }
         if mode == "welcome" { return }
         if mode == "recovered" { model.showRecovered = true; return }
+        if mode == "uninstall" || mode == "uninstall-pick" {
+            model.showUninstall = true
+            model.loadApps()
+            if mode == "uninstall-pick" {
+                // wait for the list, pick VS Code (or the first app), then tick a few items for the picture
+                func pick(_ tries: Int) {
+                    guard model.apps.isEmpty == false || tries > 40 else {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { pick(tries + 1) }
+                        return
+                    }
+                    guard let a = model.apps.first(where: { $0.bundleID == "com.microsoft.VSCode" }) ?? model.apps.first else { return }
+                    model.choose(a)
+                    func tick(_ t: Int) {
+                        if model.findingFiles && t < 40 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { tick(t + 1) }; return }
+                        for c in model.appItems.filter({ $0.tier == .safe }).prefix(5) { model.appSelection.insert(c.id) }
+                    }
+                    tick(0)
+                }
+                pick(0)
+            }
+            return
+        }
         if mode == "scan" { model.areas = Set(ScanArea.allCases); model.scan(); return }
         DispatchQueue.global().async {
             let r = DemoData.enabled ? DemoData.scan() : CLI.scanNow(all: true)
@@ -141,9 +203,14 @@ extension Demo {
         func write(_ rep: NSBitmapImageRep, _ p: String) {
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: p))
         }
+        // always 2x, whichever screen the window opened on
         func snap(_ v: NSView) -> NSBitmapImageRep? {
-            guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return nil }
-            v.cacheDisplay(in: v.bounds, to: rep)
+            let b = v.bounds
+            guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(b.width * 2), pixelsHigh: Int(b.height * 2),
+                                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+            rep.size = b.size
+            v.cacheDisplay(in: b, to: rep)
             return rep
         }
         guard let rep = snap(frame) else { return }

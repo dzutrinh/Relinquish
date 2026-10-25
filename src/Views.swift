@@ -34,6 +34,7 @@ extension ScanArea {
         case .launchAgents: return "power"
         case .developer: return "hammer.fill"
         case .systemLeftovers: return "lock.shield.fill"
+        case .appRemoval: return "xmark.app.fill"
         }
     }
 
@@ -50,6 +51,7 @@ extension ScanArea {
         case .launchAgents: return .red
         case .developer: return .gray
         case .systemLeftovers: return .mint
+        case .appRemoval: return .red
         }
     }
 }
@@ -116,6 +118,7 @@ struct ContentView: View {
         }
         .searchable(text: $model.filter, placement: .toolbar, prompt: "Filter results")
         .sheet(isPresented: $model.confirmClean) { ConfirmView(model: model) }
+        .sheet(isPresented: $model.confirmUninstall) { ConfirmView(model: model, uninstall: true) }
         .sheet(item: $model.report) { r in ReportView(report: r) { model.report = nil } }
     }
 }
@@ -126,9 +129,11 @@ struct Sidebar: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        List(selection: Binding(get: { model.showRecovered ? "recovered" : model.focusArea?.rawValue ?? "all" },
+        List(selection: Binding(get: { model.showUninstall ? "uninstall" : model.showRecovered ? "recovered" : model.focusArea?.rawValue ?? "all" },
                                 set: { tag in
                                     model.showRecovered = tag == "recovered"
+                                    model.showUninstall = tag == "uninstall"
+                                    if model.showUninstall && model.apps.isEmpty { model.loadApps() }
                                     model.focusArea = tag.flatMap(ScanArea.init(rawValue:))
                                 })) {
             Section("Results") {
@@ -139,6 +144,13 @@ struct Sidebar: View {
                     if model.scanned { Text(Fmt.bytes(model.totalBytes)).foregroundColor(.secondary).monospacedDigit() }
                 }
                 .tag("all")
+            }
+            Section("Tools") {
+                HStack(spacing: 8) {
+                    SymbolTile(symbol: "xmark.app.fill", color: .red)
+                    Text("Uninstall Apps")
+                }
+                .tag("uninstall")
             }
             Section("History") {
                 HStack(spacing: 8) {
@@ -152,13 +164,13 @@ struct Sidebar: View {
                 .tag("recovered")
             }
             Section {
-                ForEach(ScanArea.allCases) { a in AreaRow(model: model, area: a).tag(a.rawValue) }
+                ForEach(ScanArea.scannable) { a in AreaRow(model: model, area: a).tag(a.rawValue) }
             } header: {
                 HStack {
                     Text("Scan")
                     Spacer()
                     Menu {
-                        Button("Tick All") { ScanArea.allCases.forEach { model.toggleArea($0, true) } }
+                        Button("Tick All") { ScanArea.scannable.forEach { model.toggleArea($0, true) } }
                         Button("Recommended") { model.areas = ScanArea.defaults }
                     } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton)
@@ -240,8 +252,11 @@ struct Detail: View {
         VStack(spacing: 0) {
             if model.scanning && model.scanned { GradientProgress(value: model.progress, height: 4).padding(.horizontal, 2) }
             if let b = model.banner { Banner(model: model, report: b) }
-            if model.showRecovered {
+            if model.showUninstall {
+                UninstallView(model: model)
+            } else if model.showRecovered {
                 RecoveredView(model: model)
+                    .onAppear { model.refreshStats(); model.refreshTrash() }
             } else if !model.scanned {
                 if model.busy { Working(model: model) } else { Welcome(model: model) }
             } else if model.candidates.isEmpty {
@@ -373,26 +388,33 @@ struct Banner: View {
     @ObservedObject var model: AppModel
     let report: CleanReport
 
+    private var color: Color { report.failed ? .red : report.skipped.isEmpty ? Tier.safe.color : Tier.review.color }
+
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: report.skipped.isEmpty ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+            Image(systemName: report.failed ? "xmark.octagon.fill" : report.skipped.isEmpty ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                 .font(.system(size: 18))
-                .foregroundColor(report.skipped.isEmpty ? Tier.safe.color : Tier.review.color)
+                .foregroundColor(color)
             VStack(alignment: .leading, spacing: 1) {
                 Text(report.headline).fontWeight(.semibold)
-                if !report.skipped.isEmpty {
+                if report.failed, let why = report.skipped.first?.why {
+                    Text(why.prefix(1).uppercased() + why.dropFirst()).font(.caption).foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if !report.skipped.isEmpty {
                     Text("\(report.skipped.count) items were left alone.").font(.caption).foregroundColor(.secondary)
                 }
             }
             Spacer()
-            Button("Details") { model.report = report }
-            if report.kind == .clean && model.canRestore { Button("Undo") { model.restore() } }
+            if !report.skipped.isEmpty || !report.done.isEmpty { Button("Details") { model.report = report } }
+            if (report.kind == .clean || report.kind == .uninstall) && !report.done.isEmpty && model.canRestore {
+                Button("Undo") { model.restore() }
+            }
             Button { model.banner = nil } label: { Image(systemName: "xmark") }
                 .buttonStyle(.borderless)
         }
         .controlSize(.small)
         .padding(.horizontal, 14).padding(.vertical, 9)
-        .background((report.skipped.isEmpty ? Tier.safe.color : Tier.review.color).opacity(0.12))
+        .background(color.opacity(0.12))
     }
 }
 
@@ -659,22 +681,30 @@ struct ReportView: View {
 /// Lists every selected item before anything is moved; nothing moves without this explicit click.
 struct ConfirmView: View {
     @ObservedObject var model: AppModel
+    var uninstall = false
 
     var body: some View {
-        let items = model.selectedItems.sorted { $0.size > $1.size }
+        let items = (uninstall ? model.appSelectedItems : model.selectedItems).sorted { $0.size > $1.size }
+        let bytes = items.reduce(Int64(0)) { $0 + $1.size }
+        let admin = items.filter(\.admin).count
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                Image(systemName: "trash.circle.fill").font(.system(size: 34)).foregroundColor(.accentColor)
+                Image(systemName: uninstall ? "xmark.app.fill" : "trash.circle.fill")
+                    .font(.system(size: 34)).foregroundColor(uninstall ? .red : .accentColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Move \(items.count) items to the Trash?").font(.title3).fontWeight(.semibold)
-                    Text("\(Fmt.bytes(model.selectedBytes)). Check the list; untick anything you want to keep.")
+                    Text(uninstall ? "Uninstall \(model.chosenApp?.name ?? "this app")? Move \(items.count) items to the Trash."
+                                   : "Move \(items.count) items to the Trash?")
+                        .font(.title3).fontWeight(.semibold)
+                    Text("\(Fmt.bytes(bytes)). Check the list; untick anything you want to keep.")
                         .foregroundColor(.secondary)
                 }
             }
             List {
                 ForEach(items) { c in
                     HStack(spacing: 10) {
-                        CheckBox(state: .on) { model.set(c, false) }
+                        CheckBox(state: .on) {
+                            if uninstall { model.appSelection.remove(c.id) } else { model.set(c, false) }
+                        }
                         Image(systemName: c.tier.symbol).foregroundColor(c.tier.color)
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 6) { Text(c.name).lineLimit(1).truncationMode(.middle); if c.admin { PasswordBadge() } }
@@ -686,8 +716,8 @@ struct ConfirmView: View {
                 }
             }
             .listStyle(.bordered(alternatesRowBackgrounds: true))
-            if model.adminSelected > 0 {
-                Label("\(model.adminSelected) system-wide items need administrator rights. macOS will ask for your password once; Relinquish never sees it.",
+            if admin > 0 {
+                Label("\(admin) system-wide items need administrator rights. macOS will ask for your password once; Relinquish never sees it.",
                       systemImage: "lock.shield.fill")
                     .font(.callout).foregroundColor(.mint)
             }
@@ -695,10 +725,12 @@ struct ConfirmView: View {
                 .font(.caption).foregroundColor(.secondary)
             HStack {
                 Spacer()
-                Button("Cancel") { model.confirmClean = false }
+                Button("Cancel") { if uninstall { model.confirmUninstall = false } else { model.confirmClean = false } }
                     .keyboardShortcut(.cancelAction)
-                Button("Move \(items.count) Items to Trash") { model.confirmClean = false; model.clean() }
-                    .disabled(items.isEmpty)
+                Button(uninstall ? "Uninstall" : "Move \(items.count) Items to Trash") {
+                    if uninstall { model.confirmUninstall = false; model.uninstall() } else { model.confirmClean = false; model.clean() }
+                }
+                .disabled(items.isEmpty)
             }
         }
         .padding(20)
@@ -725,74 +757,97 @@ struct RecoveredView: View {
     var body: some View {
         let s = model.stats
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Space Recovered").font(.system(size: 26, weight: .bold, design: .rounded))
-                    Text(model.firstRun.map { "Since you first ran Relinquish on \($0.formatted(date: .long, time: .omitted))" }
-                         ?? "Since you first ran Relinquish")
-                        .foregroundColor(.secondary)
-                }
+            VStack(alignment: .leading, spacing: 20) {
                 if s.sessions.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "chart.bar").font(.system(size: 40)).foregroundColor(.secondary)
                         Text("Nothing recovered yet").font(.title3).fontWeight(.semibold)
                         Text("Space you clean shows up here, grouped by category.").foregroundColor(.secondary)
                     }
-                    .frame(maxWidth: .infinity).padding(.vertical, 60)
+                    .frame(maxWidth: .infinity).padding(.vertical, 80)
                 } else {
-                    HStack(alignment: .top, spacing: 14) {
-                        StatTile(title: "Recovered", value: Fmt.bytes(s.total),
-                                 note: "\(itemsText(s.items)) in \(s.sessions.count == 1 ? "1 cleanup" : "\(s.sessions.count) cleanups")", strong: true)
-                        StatTile(title: "Freed for good", value: Fmt.bytes(s.freed), note: "The Trash was emptied")
-                        StatTile(title: "Waiting in the Trash", value: Fmt.bytes(s.inTrash),
-                                 note: s.inTrash > 0 ? "Empty the Trash to free it" : "Nothing waiting")
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
+                    RecoveredHero(model: model, s: s)
                     Card(title: "By category") {
-                        HStack(spacing: 14) {
-                            LegendKey(faded: false, label: "Freed")
-                            LegendKey(faded: true, label: "In the Trash")
-                            Spacer()
-                        }
-                        .font(.caption)
+                        let total = max(1, s.total)
                         let top = max(1, s.categories.map(\.total).max() ?? 1)
-                        ForEach(s.categories) { c in CategoryRow(c: c, top: top) }
+                        ForEach(s.categories) { c in CategoryRow(c: c, top: top, total: total) }
                     }
                     Card(title: "Cleanups") {
-                        ForEach(s.sessions) { x in SessionRow(x: x) }
+                        ForEach(Array(s.sessions.enumerated()), id: \.element.id) { i, x in
+                            if i > 0 { Divider() }
+                            SessionRow(x: x)
+                        }
                     }
                     if s.restored > 0 {
-                        Text("\(Fmt.bytes(s.restored)) you put back with Restore is not counted.")
+                        Label("\(Fmt.bytes(s.restored)) you put back with Restore is not counted.", systemImage: "arrow.uturn.backward")
                             .font(.caption).foregroundColor(.secondary)
                     }
                 }
             }
             .padding(24)
-            .frame(maxWidth: 900, alignment: .leading)
+            .frame(maxWidth: 860, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
     }
 }
 
-struct StatTile: View {
-    let title: String
-    let value: String
-    let note: String
-    var strong = false
+/// The headline: total recovered, with a few figures beside it.
+struct RecoveredHero: View {
+    @ObservedObject var model: AppModel
+    let s: RecoveredStats
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.callout).foregroundColor(.secondary)
-            Text(value)
-                .font(.system(size: strong ? 30 : 24, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(strong ? AnyShapeStyle(RecoveredGradient.track) : AnyShapeStyle(Color.primary))
-            Text(note).font(.caption).foregroundColor(.secondary)
+        HStack(alignment: .center, spacing: 24) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Space Recovered").font(.headline).foregroundColor(.secondary)
+                Text(Fmt.bytes(s.total))
+                    .font(.system(size: 46, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(RecoveredGradient.track)
+                Text(model.firstRun.map { "since you first ran Relinquish on \($0.formatted(date: .long, time: .omitted))" }
+                     ?? "since you first ran Relinquish")
+                    .font(.callout).foregroundColor(.secondary)
+            }
+            Spacer(minLength: 16)
+            HStack(spacing: 0) {
+                Figure(value: "\(s.items)", label: s.items == 1 ? "item" : "items")
+                Divider().frame(height: 44)
+                Figure(value: "\(s.sessions.count)", label: s.sessions.count == 1 ? "cleanup" : "cleanups")
+                if let top = s.categories.first {
+                    Divider().frame(height: 44)
+                    Figure(value: sharePercent(top.total, of: s.total), label: top.area.title)
+                }
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+        .padding(22)
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.primary.opacity(0.05))
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(LinearGradient(colors: RecoveredGradient.colors.map { $0.opacity(0.10) }, startPoint: .leading, endPoint: .trailing))
+            }
+        )
     }
+}
+
+struct Figure: View {
+    let value: String
+    let label: String
+
+    var body: some View {
+        VStack(spacing: 3) {
+            Text(value).font(.system(size: 22, weight: .semibold, design: .rounded)).monospacedDigit()
+            Text(label).font(.caption).foregroundColor(.secondary).lineLimit(1)
+        }
+        .frame(minWidth: 96)
+        .padding(.horizontal, 6)
+    }
+}
+
+/// "45%", or "<1%" for a share too small to round to a whole percent.
+func sharePercent(_ part: Int64, of total: Int64) -> String {
+    let p = Double(part) / Double(max(1, total)) * 100
+    return part > 0 && p < 0.5 ? "<1%" : "\(Int(p.rounded()))%"
 }
 
 /// "1 item", "3 items".
@@ -812,9 +867,9 @@ struct Card<Content: View>: View {
             Text(title).font(.headline)
             content
         }
-        .padding(16)
+        .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(0.05)))
     }
 }
 
@@ -826,48 +881,33 @@ enum RecoveredGradient {
     static var track: LinearGradient { LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing) }
 }
 
-struct LegendKey: View {
-    let faded: Bool
-    let label: String
-
-    var body: some View {
-        HStack(spacing: 5) {
-            RoundedRectangle(cornerRadius: 2).fill(RecoveredGradient.track).opacity(faded ? 0.35 : 1).frame(width: 18, height: 10)
-            Text(label).foregroundColor(.secondary)
-        }
-    }
-}
-
-/// One category: a thin bar split into freed and still-in-Trash, scaled to the largest category.
+/// One category: a thin gradient bar scaled to the largest category, its size and share of the total.
 struct CategoryRow: View {
     let c: RecoveredStats.Category
     let top: Int64
+    let total: Int64
 
     var body: some View {
         HStack(spacing: 10) {
             SymbolTile(symbol: c.area.symbol, color: c.area.color, size: 22)
-            Text(c.area.title).frame(width: 170, alignment: .leading).lineLimit(1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(c.area.title).lineLimit(1)
+                Text(itemsText(c.items)).font(.caption).foregroundColor(.secondary)
+            }
+            .frame(width: 170, alignment: .leading)
             GeometryReader { g in
-                let w = g.size.width
-                let fw = c.freed > 0 ? max(4, CGFloat(Double(c.freed) / Double(top)) * w) : 0
-                let tw = c.inTrash > 0 ? max(4, CGFloat(Double(c.inTrash) / Double(top)) * w) : 0
-                // one gradient spans the whole track; each bar reveals its share of it
+                let w = max(4, CGFloat(Double(c.total) / Double(top)) * g.size.width)
                 RecoveredGradient.track
-                    .frame(width: w)
-                    .mask(
-                        HStack(spacing: 2) {
-                            if fw > 0 { RoundedRectangle(cornerRadius: 4).frame(width: fw) }
-                            if tw > 0 { RoundedRectangle(cornerRadius: 4).opacity(0.35).frame(width: tw) }
-                            Spacer(minLength: 0)
-                        }
-                    )
+                    .frame(width: g.size.width)
+                    .mask(HStack { RoundedRectangle(cornerRadius: 4).frame(width: w); Spacer(minLength: 0) })
             }
             .frame(height: 10)
             Text(Fmt.bytes(c.total)).monospacedDigit().frame(width: 80, alignment: .trailing)
-            Text(itemsText(c.items)).font(.caption).foregroundColor(.secondary).frame(width: 64, alignment: .trailing)
+            Text(sharePercent(c.total, of: total))
+                .font(.callout).monospacedDigit().foregroundColor(.secondary).frame(width: 44, alignment: .trailing)
         }
         .contentShape(Rectangle())
-        .help("\(c.area.title): \(Fmt.bytes(c.freed)) freed, \(Fmt.bytes(c.inTrash)) in the Trash, \(itemsText(c.items))")
+        .help("\(c.area.title): \(Fmt.bytes(c.total)) in \(itemsText(c.items))")
     }
 }
 
@@ -875,21 +915,27 @@ struct SessionRow: View {
     let x: RecoveredStats.Session
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon).foregroundColor(color).frame(width: 18)
+        HStack(spacing: 12) {
+            Image(systemName: restored ? "arrow.uturn.backward.circle.fill" : "checkmark.circle.fill")
+                .font(.system(size: 18))
+                .foregroundColor(restored ? .secondary : Tier.safe.color)
             VStack(alignment: .leading, spacing: 1) {
                 Text(x.date.formatted(date: .abbreviated, time: .shortened))
                 Text(detail).font(.caption).foregroundColor(.secondary)
             }
             Spacer()
-            Text(label)
-                .font(.caption.weight(.semibold))
-                .foregroundColor(color)
-                .padding(.horizontal, 7).padding(.vertical, 2)
-                .background(Capsule().fill(color.opacity(0.14)))
+            if restored {
+                Text(x.state == .restored ? "Restored" : "Partly restored")
+                    .font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(Capsule().fill(Color.secondary.opacity(0.14)))
+            }
             Text(Fmt.bytes(x.freed + x.inTrash)).monospacedDigit().frame(width: 80, alignment: .trailing)
         }
+        .padding(.vertical, 2)
     }
+
+    private var restored: Bool { x.state == .restored || x.state == .partlyRestored }
 
     private var detail: String {
         if x.state == .restored { return "\(itemsText(x.restoredItems)) put back with Restore" }
@@ -898,29 +944,215 @@ struct SessionRow: View {
         if x.restoredItems > 0 { s += " · \(x.restoredItems) put back" }
         return s
     }
+}
 
-    private var label: String {
-        switch x.state {
-        case .freed: return "Freed"
-        case .inTrash: return "In the Trash"
-        case .restored: return "Restored"
-        case .partlyRestored: return "Partly restored"
+// MARK: - Uninstall Apps
+
+struct UninstallView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 0) {
+            AppListColumn(model: model).frame(width: 340)
+            Divider()
+            if let app = model.chosenApp {
+                AppDetail(model: model, app: app)
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: "xmark.app").font(.system(size: 46)).foregroundColor(.secondary)
+                    Text("Choose an app to uninstall").font(.title3).fontWeight(.semibold)
+                    Text("Or drop an app here. Relinquish lists the app and everything it left on your Mac; you pick what goes.")
+                        .foregroundColor(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            guard let p = providers.first else { return false }
+            _ = p.loadObject(ofClass: URL.self) { url, _ in
+                if let url = url { DispatchQueue.main.async { model.choose(url: url) } }
+            }
+            return true
         }
     }
+}
 
-    private var icon: String {
-        switch x.state {
-        case .freed: return "checkmark.circle.fill"
-        case .inTrash: return "trash.circle.fill"
-        case .restored, .partlyRestored: return "arrow.uturn.backward.circle.fill"
+struct AppListColumn: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Uninstall Apps").font(.system(size: 20, weight: .bold, design: .rounded))
+            TextField("Search apps", text: $model.appFilter).textFieldStyle(.roundedBorder)
+            if model.appsLoading && model.apps.isEmpty {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(selection: Binding(get: { model.chosenApp?.id },
+                                        set: { id in if let a = model.apps.first(where: { $0.id == id }) { model.choose(a) } })) {
+                    ForEach(model.visibleApps) { a in
+                        HStack(spacing: 10) {
+                            Image(nsImage: model.appIcon(a)).resizable().frame(width: 30, height: 30)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(a.name).lineLimit(1)
+                                Text(usedText(a)).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            if let s = a.size { Text(Fmt.bytes(s)).font(.callout).foregroundColor(.secondary).monospacedDigit() }
+                        }
+                        .padding(.vertical, 2)
+                        .tag(a.id)
+                    }
+                }
+                .listStyle(.inset)
+            }
+            Label("Drop an app anywhere here to pick it", systemImage: "arrow.down.app")
+                .font(.caption).foregroundColor(.secondary)
         }
+        .padding(14)
     }
 
-    private var color: Color {
-        switch x.state {
-        case .freed: return Tier.safe.color
-        case .inTrash: return .accentColor
-        case .restored, .partlyRestored: return .secondary
+    private func usedText(_ a: InstalledApp) -> String {
+        let v = a.version.isEmpty ? "" : "\(a.version) · "
+        guard let d = a.lastUsed else { return v + "Not used recently" }
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .full
+        return v + "Used " + f.localizedString(for: d, relativeTo: Date())
+    }
+}
+
+struct AppDetail: View {
+    @ObservedObject var model: AppModel
+    let app: InstalledApp
+
+    private var groups: [(title: String, note: String, items: [Candidate])] {
+        let home = FS.home.path + "/"
+        let bundle = model.appItems.filter { $0.url == app.url }
+        let rest = model.appItems.filter { $0.url != app.url }
+        let system = rest.filter { $0.url.path.hasPrefix("/Library/") }
+        let dev = rest.filter { $0.url.path.hasPrefix(home) && !$0.url.path.hasPrefix(home + "Library/") }
+        let user = rest.filter { !system.contains($0) && !dev.contains($0) }
+        return [("The app", "", bundle),
+                ("Your data", "Settings, caches, logs and saved state in your Library.", user),
+                ("System-wide", "Shared by all users; moving them asks for your password.", system),
+                ("Developer files", "", dev)].filter { !$0.items.isEmpty }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 16) {
+                Image(nsImage: model.appIcon(app)).resizable().frame(width: 64, height: 64)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(app.name).font(.system(size: 24, weight: .bold, design: .rounded))
+                    Text([app.version.isEmpty ? nil : "Version \(app.version)", app.bundleID].compactMap { $0 }.joined(separator: " · "))
+                        .font(.callout).foregroundColor(.secondary)
+                    if !model.findingFiles {
+                        Text("\(model.appItems.count) items found · \(Fmt.bytes(model.appItemsBytes))").font(.callout).foregroundColor(.secondary)
+                    }
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 6) {
+                    Button { model.confirmUninstall = true } label: {
+                        Label(model.appSelectedItems.isEmpty ? "Uninstall…" : "Uninstall \(model.appSelectedItems.count) Items…",
+                              systemImage: "xmark.app").frame(minWidth: 170)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.large)
+                    .disabled(model.busy || model.appSelectedItems.isEmpty)
+                    Text(model.appSelectedItems.isEmpty ? "Nothing is selected for you" : "Selected: \(Fmt.bytes(model.appSelectedItems.reduce(0) { $0 + $1.size }))")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
+            .padding(20)
+            if model.appRunning {
+                Notice(symbol: "exclamationmark.triangle.fill", color: .orange,
+                       text: "\(app.name) is running. Quit it before uninstalling; its files are left alone until then.",
+                       button: "Quit \(app.name)") { model.quitChosenApp() }
+            }
+            if let u = model.appUninstaller {
+                Notice(symbol: "info.circle.fill", color: .blue,
+                       text: "\(app.name) comes with its own uninstaller (\(u.deletingPathExtension().lastPathComponent)). It can also remove drivers and system parts that are not in these folders.",
+                       button: "Open It") { model.openUninstaller() }
+            }
+            Divider()
+            if model.findingFiles {
+                VStack(spacing: 10) { ProgressView(); Text("Finding everything \(app.name) left…").foregroundColor(.secondary) }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(groups, id: \.title) { g in
+                        Section {
+                            ForEach(g.items) { c in AppItemRow(model: model, c: c) }
+                        } header: {
+                            HStack(spacing: 8) {
+                                CheckBox(state: model.appState(g.items), disabled: model.busy) { model.toggleApp(g.items) }
+                                Text(g.title).font(.system(size: 14, weight: .semibold))
+                                Text(Fmt.bytes(g.items.reduce(0) { $0 + $1.size })).foregroundColor(.secondary)
+                                if !g.note.isEmpty { Text(g.note).font(.caption).foregroundColor(.secondary).lineLimit(1) }
+                                Spacer()
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+                .listStyle(.inset)
+            }
+        }
+    }
+}
+
+struct Notice: View {
+    let symbol: String
+    let color: Color
+    let text: String
+    let button: String
+    let action: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).foregroundColor(color)
+            Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button(button, action: action).controlSize(.small)
+        }
+        .padding(.horizontal, 20).padding(.vertical, 9)
+        .background(color.opacity(0.12))
+    }
+}
+
+struct AppItemRow: View {
+    @ObservedObject var model: AppModel
+    let c: Candidate
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            CheckBox(state: model.appSelection.contains(c.id) ? .on : .off, disabled: c.tier == .blocked || model.busy) {
+                if model.appSelection.contains(c.id) { model.appSelection.remove(c.id) } else { model.appSelection.insert(c.id) }
+            }
+            .padding(.top, 2)
+            Image(systemName: c.tier.symbol).foregroundColor(c.tier.color).padding(.top, 1)
+                .help(c.tier == .safe ? "Belongs to this app" : c.tier == .review ? "Matched by name; check it" : "Left alone")
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(c.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                    if c.admin { PasswordBadge() }
+                }
+                Text(c.reason).font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(c.displayPath).font(.caption).foregroundColor(.secondary.opacity(0.8)).lineLimit(1).truncationMode(.middle)
+            }
+            Spacer(minLength: 12)
+            Text(Fmt.bytes(c.size)).monospacedDigit()
+        }
+        .padding(.vertical, 3)
+        .opacity(c.tier == .blocked ? 0.65 : 1)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { NSWorkspace.shared.activateFileViewerSelecting([c.url]) }
+        .contextMenu {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([c.url]) }
+            Button("Copy Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(c.url.path, forType: .string)
+            }
         }
     }
 }

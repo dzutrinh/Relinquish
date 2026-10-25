@@ -14,21 +14,29 @@ struct SystemTrasher: Trasher {
 }
 
 struct CleanReport: Identifiable {
-    enum Kind { case clean, restore, trash }
+    enum Kind { case clean, restore, trash, uninstall }
     let id = UUID()
     var title: String
     var kind: Kind = .clean
+    var subject: String? = nil   // the app, for an uninstall
     var done: [(path: String, size: Int64)] = []
     var skipped: [(path: String, why: String)] = []
     var bytes: Int64 { done.reduce(0) { $0 + $1.size } }
 
     var headline: String {
         switch kind {
-        case .clean: return "Moved \(done.count) items (\(Fmt.bytes(bytes))) to the Trash"
+        case .clean: return done.isEmpty ? "Nothing was moved" : "Moved \(done.count) items (\(Fmt.bytes(bytes))) to the Trash"
         case .restore: return done.isEmpty ? "Nothing was put back" : "Put back \(done.count) items"
         case .trash: return skipped.isEmpty ? "The Trash is empty" : "The Trash was not emptied"
+        case .uninstall:
+            let app = subject ?? "The app"
+            return done.isEmpty ? "\(app) was not uninstalled" : "Uninstalled \(app): \(done.count) items (\(Fmt.bytes(bytes))) moved to the Trash"
         }
     }
+
+    /// True when nothing that was asked for happened.
+    var failed: Bool { done.isEmpty && !skipped.isEmpty }
+
 }
 
 struct HistoryItem: Codable {
@@ -38,6 +46,13 @@ struct HistoryItem: Codable {
     var admin: Bool? = nil
     var area: String? = nil      // ScanArea raw value; nil in logs written before categories were kept
     var restored: Bool? = nil    // set by Restore for the items that came back
+    var fileID: UInt64? = nil    // inode once in the Trash: Finder's Put Back keeps it, a rebuilt cache gets a new one
+}
+
+/// The file's inode (not following links), or nil when it cannot be read.
+func fileID(_ path: String) -> UInt64? {
+    var st = stat()
+    return lstat(path, &st) == 0 ? UInt64(st.st_ino) : nil
 }
 
 struct HistorySession: Codable {
@@ -54,6 +69,7 @@ final class Cleaner {
     let adminRoots: [URL]
     let adminRunner: AdminRunner
     let trashDir: URL
+    let appRoots: [URL]
     private let fm = FileManager.default
 
     /// System folders whose root-owned leftovers may be moved with the user's password.
@@ -69,7 +85,8 @@ final class Cleaner {
          trasher: Trasher = SystemTrasher(),
          historyDir: URL = FS.library.appendingPathComponent("Application Support/Relinquish/History"),
          adminRoots: [URL] = Cleaner.systemAdminRoots, adminRunner: AdminRunner = SystemAdminRunner(),
-         trashDir: URL = FS.trash) {
+         trashDir: URL = FS.trash,
+         appRoots: [URL] = [URL(fileURLWithPath: "/Applications"), FS.home.appendingPathComponent("Applications")]) {
         self.library = library
         self.systemRoots = systemRoots
         self.trasher = trasher
@@ -77,6 +94,48 @@ final class Cleaner {
         self.adminRoots = adminRoots
         self.adminRunner = adminRunner
         self.trashDir = trashDir
+        self.appRoots = appRoots
+    }
+
+    /// Where an Uninstall item may live; nil when it is in scope (shared checks follow), else why not.
+    func appRemovalScope(_ c: Candidate, _ url: URL, index: AppIndex) -> String? {
+        let comps = url.pathComponents
+        if url.pathExtension == "app",
+           let root = appRoots.first(where: { comps.starts(with: $0.standardizedFileURL.pathComponents) }) {
+            let depth = comps.count - root.standardizedFileURL.pathComponents.count
+            guard depth == 1 || depth == 2 else { return "it is not an app in an Applications folder" }
+            guard let app = InstalledApp(url: url) else { return "it is not an app" }
+            if app.isProtected { return "it belongs to macOS" }
+            if url == Bundle.main.bundleURL.standardizedFileURL { return "it is this app" }
+            if !realParentInside(url, root) { return "the path passes through a link" }
+            return nil
+        }
+        let home = library.deletingLastPathComponent()
+        if DevTools.editors.contains(where: { url == home.appendingPathComponent($0.extDir).standardizedFileURL }) { return nil }
+        let libComps = library.standardizedFileURL.pathComponents
+        if comps.starts(with: libComps) {
+            let rel = Array(comps.dropFirst(libComps.count))
+            guard rel.count >= 2 else { return "it is a top folder" }
+            if ["Containers", "Group Containers", "Application Scripts"].contains(rel[0]) {
+                // private app data: only the app's own folder, named after its id
+                guard rel.count == 2, let id = c.owner?.lowercased(), !id.isEmpty, rel[1].lowercased().contains(id) else {
+                    return "it is outside the folders this app cleans"
+                }
+            } else if !Cleaner.libraryAreas.contains(rel[0]) {
+                return "it is outside the folders this app cleans"
+            }
+            if index.isApple(rel[1]) { return "it belongs to macOS" }
+            if !realParentInside(url, library) { return "the path passes through a link" }
+            return nil
+        }
+        if let root = adminRoots.first(where: { comps.starts(with: $0.standardizedFileURL.pathComponents) }) {
+            let rel = Array(comps.dropFirst(root.standardizedFileURL.pathComponents.count))
+            guard rel.count >= 1 else { return "it is a top folder" }
+            if index.isApple(rel[0]) { return "it belongs to macOS" }
+            if !realParentInside(url, root) { return "the path passes through a link" }
+            return nil
+        }
+        return "it is outside the folders this app cleans"
     }
 
     /// Why a root-owned item must not be moved, or nil when it may go (the root script checks open files).
@@ -87,16 +146,23 @@ final class Cleaner {
         if fileName.contains("\n") || fileName.contains("\t") { return "its name has unusual characters" }
         let comps = url.pathComponents
         if comps.contains("..") { return "the path is not plain" }
-        guard let root = adminRoots.first(where: { comps.starts(with: $0.standardizedFileURL.pathComponents) }) else {
-            return "it is outside the system folders this app cleans"
+        if c.area == .appRemoval {
+            if let why = appRemovalScope(c, url, index: index) { return why }
+            if url.pathExtension == "app", index.processes.anyInside(url.path) { return "a program inside it is running" }
+        } else {
+            guard let root = adminRoots.first(where: { comps.starts(with: $0.standardizedFileURL.pathComponents) }) else {
+                return "it is outside the system folders this app cleans"
+            }
+            let rel = Array(comps.dropFirst(root.standardizedFileURL.pathComponents.count))
+            guard rel.count >= 1 else { return "it is a top folder" }
+            if index.isApple(rel[0]) { return "it belongs to macOS" }
+            if root.lastPathComponent == "Caches", Rules.isAppleCacheDenied(rel[0]) { return "it holds macOS account or sync state" }
+            if !realParentInside(url, root) { return "the path passes through a link" }
         }
-        let rel = Array(comps.dropFirst(root.standardizedFileURL.pathComponents.count))
-        guard rel.count >= 1 else { return "it is a top folder" }
-        if index.isApple(rel[0]) { return "it belongs to macOS" }
-        if root.lastPathComponent == "Caches", Rules.isAppleCacheDenied(rel[0]) { return "it holds macOS account or sync state" }
-        if !realParentInside(url, root) { return "the path passes through a link" }
         guard (try? fm.attributesOfItem(atPath: url.path)) != nil else { return "it is already gone" }
-        if let owner = c.owner, index.isRunning(owner) { return "\(owner) is running now" }
+        if let owner = c.owner, c.area == .appRemoval ? index.isRunningApp(owner) : index.isRunning(owner) {
+            return "\(c.app ?? owner) is running now"
+        }
         return nil
     }
 
@@ -123,7 +189,9 @@ final class Cleaner {
         let libComps = library.standardizedFileURL.pathComponents
         // developer folders in the home folder (checked first: Library/pnpm and Library/Android live under ~/Library)
         let home = library.deletingLastPathComponent()
-        if let dev = DevTools.homeRoots.first(where: { comps.starts(with: home.appendingPathComponent($0.path).standardizedFileURL.pathComponents) }) {
+        if c.area == .appRemoval {
+            if let why = appRemovalScope(c, url, index: index) { return why }
+        } else if let dev = DevTools.homeRoots.first(where: { comps.starts(with: home.appendingPathComponent($0.path).standardizedFileURL.pathComponents) }) {
             let root = home.appendingPathComponent(dev.path).standardizedFileURL
             guard c.area == .developer else { return "it is outside the folders this app cleans" }
             guard comps.count - root.pathComponents.count >= dev.minDepth else { return "it is a top folder" }
@@ -144,7 +212,9 @@ final class Cleaner {
         }
 
         guard (try? fm.attributesOfItem(atPath: url.path)) != nil else { return "it is already gone" }
-        if let owner = c.owner, index.isRunning(owner) { return "\(owner) is running now" }
+        if let owner = c.owner, c.area == .appRemoval ? index.isRunningApp(owner) : index.isRunning(owner) {
+            return "\(c.app ?? owner) is running now"
+        }
         if open.anyInside(url.path) || index.processes.anyInside(url.path) { return "files inside are in use" }
         return nil
     }
@@ -155,7 +225,44 @@ final class Cleaner {
         return parent == r || parent.hasPrefix(r + "/")
     }
 
-    func clean(_ items: [Candidate], index: AppIndex, open: PathSet) -> CleanReport {
+    /// Moves items to the Trash and logs them as one cleanup. With `appFirst` (an uninstall), the app bundle
+    /// goes first; if it cannot be moved, nothing else is, so no app is left half-uninstalled.
+    func clean(_ items: [Candidate], index: AppIndex, open: PathSet, appFirst: URL? = nil, subject: String? = nil) -> CleanReport {
+        if let first = appFirst, let bundle = items.first(where: { $0.url == first }) {
+            var (r, log) = move([bundle], index: index, open: open)
+            r.kind = .uninstall
+            r.subject = subject
+            r.title = "Uninstall"
+            let rest = items.filter { $0.url != first }
+            guard !log.isEmpty else {
+                for x in rest { r.skipped.append((x.displayPath, "not moved, because the app itself could not be removed")) }
+                return r
+            }
+            let (r2, log2) = move(rest, index: index, open: open)
+            r.done += r2.done
+            r.skipped += r2.skipped
+            saveHistory(HistorySession(date: Date(), items: log + log2))
+            return r
+        }
+        var (r, log) = move(items, index: index, open: open)
+        if let s = subject { r.subject = s; r.kind = .uninstall; r.title = "Uninstall" }
+        if !log.isEmpty { saveHistory(HistorySession(date: Date(), items: log)) }
+        return r
+    }
+
+    /// Why moving failed, in words the user can act on.
+    static func explain(_ error: Error, _ c: Candidate) -> String {
+        let e = error as NSError
+        let posix = (e.userInfo[NSUnderlyingErrorKey] as? NSError)?.code
+        if c.url.pathExtension == "app", e.code == NSFileWriteNoPermissionError || posix == Int(EPERM) || posix == Int(EACCES) {
+            return Cleaner.appManagementHint
+        }
+        return e.localizedDescription
+    }
+
+    static let appManagementHint = "macOS blocked moving the app. Allow Relinquish in System Settings → Privacy & Security → App Management, then try again."
+
+    private func move(_ items: [Candidate], index: AppIndex, open: PathSet) -> (CleanReport, [HistoryItem]) {
         var report = CleanReport(title: "Cleanup finished")
         var log: [HistoryItem] = []
         var adminBatch: [(Candidate, String)] = []
@@ -176,7 +283,10 @@ final class Cleaner {
                     report.skipped.append((c.displayPath, err))
                 } else if status[c.url.path] == "ok" {
                     report.done.append((c.displayPath, c.size))
-                    log.append(HistoryItem(original: c.url.path, trashed: dest, size: c.size, admin: true, area: c.area.rawValue))
+                    log.append(HistoryItem(original: c.url.path, trashed: dest, size: c.size, admin: true, area: c.area.rawValue,
+                                           fileID: fileID(dest)))
+                } else if status[c.url.path] == "fail" && c.url.pathExtension == "app" {
+                    report.skipped.append((c.displayPath, Cleaner.appManagementHint))
                 } else {
                     report.skipped.append((c.displayPath, AdminScript.explain(status[c.url.path])))
                 }
@@ -190,13 +300,13 @@ final class Cleaner {
             do {
                 let landed = try trasher.trash(c.url)
                 report.done.append((c.displayPath, c.size))
-                log.append(HistoryItem(original: c.url.path, trashed: landed?.path, size: c.size, area: c.area.rawValue))
+                log.append(HistoryItem(original: c.url.path, trashed: landed?.path, size: c.size, area: c.area.rawValue,
+                                       fileID: landed.flatMap { fileID($0.path) }))
             } catch {
-                report.skipped.append((c.displayPath, error.localizedDescription))
+                report.skipped.append((c.displayPath, Cleaner.explain(error, c)))
             }
         }
-        if !log.isEmpty { saveHistory(HistorySession(date: Date(), items: log)) }
-        return report
+        return (report, log)
     }
 
     // MARK: - History and restore

@@ -290,6 +290,25 @@ enum SelfTest {
               "recovered: grouped by category")
         check(st1.categories.reduce(Int64(0)) { $0 + $1.total } == st1.total, "recovered: categories add up to the total")
 
+        // --- Trash states outside the app: Finder's Put Back, emptying, a cache the app rebuilt
+        do {
+            let pbTrash = base.appendingPathComponent("PBTrash"), pbHist = base.appendingPathComponent("PBHistory")
+            let pc = Cleaner(library: lib, systemRoots: [], trasher: DirTrasher(dir: pbTrash), historyDir: pbHist)
+            let files = ["putback", "emptied", "rebuilt"].map { mk("Caches/pb-\($0)/blob", data: Data(repeating: 3, count: 8192)).deletingLastPathComponent() }
+            let cands = files.map { Candidate(url: $0, area: .appCaches, tier: .safe, reason: "", size: 10_000) }
+            _ = pc.clean(cands, index: AppIndex(), open: PathSet([]))
+            let s0 = RecoveredStats.load(from: pbHist)
+            check(s0.inTrash == 30_000 && s0.freed == 0, "trash states: just cleaned, all waiting in the Trash")
+            let landed = (try? fm.contentsOfDirectory(atPath: pbTrash.path)) ?? []
+            func inTrash(_ key: String) -> URL? { landed.first { $0.hasSuffix(key) }.map { pbTrash.appendingPathComponent($0) } }
+            if let a = inTrash("pb-putback") { try? fm.moveItem(at: a, to: files[0]) }                 // Finder's Put Back
+            if let b = inTrash("pb-emptied") { try? fm.removeItem(at: b) }                             // emptied
+            if let c = inTrash("pb-rebuilt") { try? fm.removeItem(at: c); mk("Caches/pb-rebuilt/blob") } // emptied, then rebuilt
+            let s1 = RecoveredStats.load(from: pbHist)
+            check(s1.restored == 10_000 && s1.freed == 20_000 && s1.inTrash == 0,
+                  "trash states: Put Back counts as restored, emptied and rebuilt count as freed (\(s1.restored)/\(s1.freed)/\(s1.inTrash))")
+        }
+
         // --- restore
         let res = cleaner.restoreLast()
         check(res.done.count == rep.done.count && res.skipped.isEmpty, "restores every moved item (\(res.done.count))")
@@ -346,6 +365,116 @@ enum SelfTest {
                                     adminRunner: CancelRunner(), trashDir: trash)
         let cr = cancelCleaner.clean([Candidate(url: victim, area: .systemLeftovers, tier: .safe, reason: "", admin: true)], index: idx, open: open)
         check(fm.fileExists(atPath: victim.path) && cr.skipped.first?.why.contains("cancelled") == true, "cancelled prompt moves nothing")
+
+        // --- Uninstall panel: apps, related files, safeguards
+        do {
+            let apps = base.appendingPathComponent("Applications")
+            func makeApp(_ rel: String, id: String, name: String) -> URL {
+                let u = apps.appendingPathComponent(rel)
+                try? fm.createDirectory(at: u.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+                (["CFBundleIdentifier": id, "CFBundleName": name, "CFBundleExecutable": name, "CFBundleShortVersionString": "1.0"] as NSDictionary)
+                    .write(to: u.appendingPathComponent("Contents/Info.plist"), atomically: true)
+                fm.createFile(atPath: u.appendingPathComponent("Contents/MacOS/\(name)").path, contents: Data(repeating: 1, count: 2048))
+                return u
+            }
+            let testApp = makeApp("TestApp.app", id: "com.test.app", name: "TestApp")
+            _ = makeApp("Vendor Suite/Suite.app", id: "com.vendor.suite", name: "Suite")
+            _ = makeApp("Vendor Suite/Uninstall Suite.app", id: "com.vendor.suite.uninstaller", name: "Uninstall Suite")
+            _ = makeApp("Fake Apple.app", id: "com.apple.fake", name: "Fake Apple")
+            for p in ["Caches/com.test.app/c", "Caches/com.test.app.helper/c", "Preferences/com.test.app.plist",
+                      "Preferences/ByHost/com.test.app.0A1B2C3D-0000-1111-2222-333344445555.plist", "Containers/com.test.app/Data/x",
+                      "Containers/com.other.app/Data/x", "Group Containers/ABCDE12345.com.test.app/x",
+                      "Application Support/TestApp/data.db", "Saved Application State/com.test.app.savedState/w"] { mk(p) }
+            let agent = lib.appendingPathComponent("LaunchAgents/com.vendor.updater.plist")
+            (["Label": "com.vendor.updater", "ProgramArguments": [testApp.appendingPathComponent("Contents/MacOS/TestApp").path, "--update"]] as NSDictionary)
+                .write(to: agent, atomically: true)
+            mk("PrivilegedHelperTools/com.test.app.helper", under: sysLib)
+            (["Label": "com.test.app.helper", "Program": sysLib.appendingPathComponent("PrivilegedHelperTools/com.test.app.helper").path] as NSDictionary)
+                .write(to: sysLib.appendingPathComponent("LaunchDaemons/com.test.app.helper.plist"), atomically: true)
+            mk("Preferences/com.test.app.plist", under: sysLib)
+
+            let finder = AppFinder(home: base, systemLibrary: sysLib, appRoots: [apps])
+            let listed = finder.installedApps()
+            check(listed.contains { $0.bundleID == "com.test.app" } && listed.contains { $0.bundleID == "com.vendor.suite" },
+                  "uninstall: apps listed, vendor folders included")
+            check(!listed.contains { $0.bundleID == "com.apple.fake" }, "uninstall: Apple's apps are never listed")
+            if let suite = listed.first(where: { $0.bundleID == "com.vendor.suite" }) {
+                check(finder.ownUninstaller(for: suite)?.lastPathComponent == "Uninstall Suite.app", "uninstall: vendor's own uninstaller found")
+            }
+            guard let app = InstalledApp(url: testApp) else { throw NSError(domain: "selftest", code: 1) }
+            let others = AppIndex()
+            let items = finder.related(to: app, others: others, running: false)
+            func t(_ u: URL) -> Tier? { items.first { $0.url.path == u.path }?.tier }
+            check(t(testApp) == .safe, "uninstall: the app bundle is listed")
+            check(t(lib.appendingPathComponent("Caches/com.test.app")) == .safe && t(lib.appendingPathComponent("Caches/com.test.app.helper")) == .safe,
+                  "uninstall: caches matched by app id, helpers included")
+            check(t(lib.appendingPathComponent("Containers/com.test.app")) == .safe, "uninstall: sandbox container found")
+            check(t(lib.appendingPathComponent("Containers/com.other.app")) == nil, "uninstall: other apps' containers untouched")
+            check(t(lib.appendingPathComponent("Preferences/ByHost/com.test.app.0A1B2C3D-0000-1111-2222-333344445555.plist")) == .safe,
+                  "uninstall: per-Mac settings found")
+            check(t(lib.appendingPathComponent("Group Containers/ABCDE12345.com.test.app")) == .review, "uninstall: shared group container needs review")
+            check(t(lib.appendingPathComponent("Application Support/TestApp")) == .review, "uninstall: name match needs review")
+            check(t(agent) == .safe, "uninstall: login item running a program inside the app found")
+            check(t(sysLib.appendingPathComponent("LaunchDaemons/com.test.app.helper.plist")) == .safe
+                  && t(sysLib.appendingPathComponent("PrivilegedHelperTools/com.test.app.helper")) == .safe, "uninstall: service and its helper found")
+            let shared = AppIndex()
+            shared.addApp(id: "com.test.pro", names: ["TestApp"], system: false)
+            check(!finder.related(to: app, others: shared, running: false).contains { $0.url.lastPathComponent == "TestApp" && $0.url.path.contains("Application Support") },
+                  "uninstall: folder another installed app uses is left out")
+            check(finder.related(to: app, others: others, running: true).allSatisfy { $0.tier == .blocked }, "uninstall: everything left alone while the app runs")
+
+            let uc = Cleaner(library: lib, systemRoots: [], trasher: DirTrasher(dir: trash), historyDir: base.appendingPathComponent("History3"),
+                             adminRoots: ["Caches", "Logs", "Application Support", "Preferences", "LaunchAgents", "LaunchDaemons",
+                                          "PrivilegedHelperTools"].map { sysLib.appendingPathComponent($0) },
+                             adminRunner: ShellRunner(), trashDir: trash, appRoots: [apps])
+            let forgedApp = [
+                Candidate(url: lib.appendingPathComponent("Containers/com.other.app"), area: .appRemoval, tier: .safe, reason: "", owner: "com.test.app"),
+                Candidate(url: apps.appendingPathComponent("Fake Apple.app"), area: .appRemoval, tier: .safe, reason: "", owner: "com.apple.fake"),
+                Candidate(url: base.appendingPathComponent(".ssh"), area: .appRemoval, tier: .safe, reason: "", owner: "com.test.app"),
+                Candidate(url: lib.appendingPathComponent("Keychains/login.keychain-db"), area: .appRemoval, tier: .safe, reason: "", owner: "com.test.app"),
+            ]
+            let busyIdx = AppIndex()
+            busyIdx.addRunning(id: "com.test.app", names: ["TestApp"], system: false)
+            _ = uc.clean(items, index: busyIdx, open: PathSet([]))
+            check(fm.fileExists(atPath: testApp.path) && exists("Caches/com.test.app"), "uninstall: nothing moves while the app runs")
+            let ur = uc.clean(items + forgedApp, index: AppIndex(), open: PathSet([]))
+            check(!fm.fileExists(atPath: testApp.path) && !exists("Containers/com.test.app") && !exists("Caches/com.test.app"),
+                  "uninstall: app and its data move to the Trash")
+            check(exists("Containers/com.other.app") && fm.fileExists(atPath: apps.appendingPathComponent("Fake Apple.app").path)
+                  && exists(".ssh", under: base) && exists("Keychains/login.keychain-db"), "uninstall: refuses other apps' data, Apple apps, keys")
+            check(ur.skipped.count >= forgedApp.count, "uninstall: refusals reported")
+            let back = uc.restoreLast()
+            check(fm.fileExists(atPath: testApp.path) && exists("Containers/com.test.app") && back.skipped.isEmpty, "uninstall: Restore brings the app back")
+
+            // a running app from the same vendor must not block (Google Drive vs Gemini)
+            let vendorIdx = AppIndex()
+            vendorIdx.addRunning(id: "com.test.drive", names: ["Test Drive"], system: false)
+            check(vendorIdx.isRunning("com.test.app") && !vendorIdx.isRunningApp("com.test.app"),
+                  "uninstall: running check is exact (a same-vendor app is not this app)")
+            let fresh = finder.related(to: app, others: AppIndex(), running: false)
+            let vr = uc.clean(fresh, index: vendorIdx, open: PathSet([]), appFirst: testApp, subject: "TestApp")
+            check(!fm.fileExists(atPath: testApp.path) && vr.headline.hasPrefix("Uninstalled TestApp"),
+                  "uninstall: proceeds while another app of the same vendor runs")
+            _ = uc.restoreLast()
+            check(fm.fileExists(atPath: testApp.path), "uninstall: restored again")
+
+            // the app bundle cannot move: nothing else may move either
+            let histBefore = ((try? fm.contentsOfDirectory(atPath: base.appendingPathComponent("History3").path)) ?? []).count
+            let blocked = Candidate(url: apps.appendingPathComponent("Fake Apple.app"), area: .appRemoval, tier: .safe, reason: "", owner: "com.apple.fake")
+            let data = fresh.filter { $0.url != testApp }
+            let fr = uc.clean([blocked] + data, index: AppIndex(), open: PathSet([]), appFirst: blocked.url, subject: "Fake Apple")
+            check(fr.failed && fr.headline == "Fake Apple was not uninstalled", "uninstall: failure is reported as a failure")
+            check(exists("Caches/com.test.app") && exists("Containers/com.test.app"), "uninstall: nothing moves when the app itself cannot")
+            check(fr.skipped.count == data.count + 1 && fr.skipped.dropFirst().allSatisfy { $0.why.contains("app itself could not be removed") },
+                  "uninstall: every item says why it stayed")
+            check(((try? fm.contentsOfDirectory(atPath: base.appendingPathComponent("History3").path)) ?? []).count == histBefore,
+                  "uninstall: a failed uninstall writes no cleanup log")
+            let denied = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError)
+            check(Cleaner.explain(denied, Candidate(url: testApp, area: .appRemoval, tier: .safe, reason: "")).contains("App Management"),
+                  "uninstall: macOS refusals point to App Management")
+        } catch {
+            check(false, "uninstall: fixture app readable")
+        }
 
         // --- migration from the old name
         do {

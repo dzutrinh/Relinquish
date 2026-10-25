@@ -83,4 +83,42 @@ enum DemoData {
         s.items = s.categories.reduce(0) { $0 + $1.items }
         return s
     }
+
+    // MARK: - Uninstall panel
+
+    static func apps() -> [InstalledApp] {
+        // real app bundles give real icons; names in the list come from them
+        let pick = ["Visual Studio Code", "VLC", "Zotero", "Blender", "draw.io", "Transmission", "Keka", "Discord"]
+        var out: [InstalledApp] = []
+        for (i, n) in pick.enumerated() {
+            if var a = InstalledApp(url: URL(fileURLWithPath: "/Applications/\(n).app")) {
+                a.size = [612, 104, 287, 1_480, 214, 38, 44, 395][i] * mb
+                a.lastUsed = Date(timeIntervalSinceNow: -86_400 * [0.1, 2, 9, 40, 3, 120, 15, 6][i])
+                out.append(a)
+            }
+        }
+        return out.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    static func appItems(_ app: InstalledApp) -> [Candidate] {
+        let id = app.bundleID
+        func c(_ path: String, _ tier: Tier, _ reason: String, _ size: Int64, admin: Bool = false, label: String? = nil) -> Candidate {
+            var x = item(path, .appRemoval, tier, reason, size, label: label, app: app.name, admin: admin)
+            x.owner = id
+            return x
+        }
+        return [
+            c(app.url.path, .safe, "The app itself.", app.size ?? 300 * mb, admin: true, label: app.name),
+            c("Library/Application Support/\(app.names.first ?? app.name)", .review,
+              "Application Support folder named like \(app.name); check it holds nothing you want to keep.", 182 * mb),
+            c("Library/Caches/\(id)", .safe, "Caches of \(app.name).", 96 * mb),
+            c("Library/Caches/\(id).ShipIt", .safe, "Caches of \(app.name).", 24 * mb),
+            c("Library/Preferences/\(id).plist", .safe, "Preferences of \(app.name).", 12_288),
+            c("Library/Saved Application State/\(id).savedState", .safe, "Saved Application State of \(app.name).", 64_000),
+            c("Library/HTTPStorages/\(id)", .safe, "HTTPStorages of \(app.name).", 410_000),
+            c("Library/Logs/\(id)", .safe, "Logs of \(app.name).", 3 * mb),
+            c("/Library/LaunchDaemons/\(id).helper.plist", .safe, "Background service of \(app.name); stops after a restart.", 4_096, admin: true),
+            c("/Library/PrivilegedHelperTools/\(id).helper", .safe, "Privileged helper of \(app.name).", 1_800_000, admin: true),
+        ]
+    }
 }

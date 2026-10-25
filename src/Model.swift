@@ -34,6 +34,20 @@ final class AppModel: ObservableObject {
     @Published var trashSize: Int64?
     @Published var trashCount: Int?
     @Published var showRecovered = false
+    // Uninstall panel
+    @Published var showUninstall = false
+    @Published var apps: [InstalledApp] = []
+    @Published var appsLoading = false
+    @Published var appFilter = ""
+    @Published var chosenApp: InstalledApp?
+    @Published var appItems: [Candidate] = []
+    @Published var appSelection = Set<String>()
+    @Published var appRunning = false
+    @Published var appUninstaller: URL?
+    @Published var findingFiles = false
+    @Published var confirmUninstall = false
+    private var appIcons: [String: NSImage] = [:]
+    let finder = AppFinder.live
     @Published var stats = RecoveredStats()
     @Published var firstRun: Date?
 
@@ -178,6 +192,137 @@ final class AppModel: ObservableObject {
         return found
     }
 
+    // MARK: - Uninstall
+
+    var visibleApps: [InstalledApp] {
+        let f = appFilter.trimmingCharacters(in: .whitespaces).lowercased()
+        return f.isEmpty ? apps : apps.filter { $0.name.lowercased().contains(f) || $0.bundleID.lowercased().contains(f) }
+    }
+
+    var appSelectedItems: [Candidate] { appItems.filter { appSelection.contains($0.id) && $0.tier != .blocked } }
+    var appItemsBytes: Int64 { appItems.reduce(0) { $0 + $1.size } }
+
+    func appIcon(_ app: InstalledApp) -> NSImage {
+        if let i = appIcons[app.id] { return i }
+        let i = NSWorkspace.shared.icon(forFile: app.url.path)
+        appIcons[app.id] = i
+        return i
+    }
+
+    /// Lists apps at once, then fills in last-used dates and sizes in the background.
+    func loadApps() {
+        guard !appsLoading else { return }
+        appsLoading = true
+        let finder = self.finder
+        DispatchQueue.global(qos: .userInitiated).async {
+            var list = DemoData.enabled ? DemoData.apps() : finder.installedApps()
+            if !DemoData.enabled { for i in list.indices { list[i].lastUsed = AppFinder.lastUsed(list[i].url) } }
+            DispatchQueue.main.async { self.apps = list; self.appsLoading = false }
+            guard !DemoData.enabled else { return }
+            // sizes one app at a time at low priority, so finding an app's files is never starved
+            DispatchQueue.global(qos: .background).async {
+                for a in list {
+                    let s = FS.size(of: a.url)
+                    DispatchQueue.main.async {
+                        if let i = self.apps.firstIndex(where: { $0.url == a.url }) { self.apps[i].size = s }
+                    }
+                }
+            }
+        }
+    }
+
+
+    func appState(_ items: [Candidate]) -> CheckState {
+        let pickable = items.filter { $0.tier != .blocked }
+        let n = pickable.filter { appSelection.contains($0.id) }.count
+        return n == 0 ? .off : n == pickable.count ? .on : .mixed
+    }
+
+    func toggleApp(_ items: [Candidate]) {
+        let on = appState(items) != .on
+        for c in items where c.tier != .blocked { if on { appSelection.insert(c.id) } else { appSelection.remove(c.id) } }
+    }
+
+    func choose(_ app: InstalledApp) {
+        chosenApp = app
+        appItems = []
+        appSelection = []      // nothing is selected for the user
+        appUninstaller = finder.ownUninstaller(for: app)
+        findingFiles = true
+        let finder = self.finder
+        DispatchQueue.global(qos: .userInitiated).async {
+            var running = false
+            var items: [Candidate]
+            if DemoData.enabled {
+                items = DemoData.appItems(app)
+            } else {
+                let others = AppIndex.live(excluding: [app.url.path])
+                // same exact rule the cleaner uses: the app's own id, or a program running inside the bundle
+                running = others.isRunningApp(app.bundleID, bundle: app.url.path)
+                items = finder.related(to: app, others: others, running: running)
+                let urls = items.map(\.url)
+                var sizes = [Int64](repeating: 0, count: urls.count)
+                let lock = NSLock()
+                DispatchQueue.concurrentPerform(iterations: urls.count) { i in
+                    let s = FS.size(of: urls[i]) ?? 0
+                    lock.lock(); sizes[i] = s; lock.unlock()
+                }
+                for i in items.indices { items[i].size = sizes[i] }
+            }
+            DispatchQueue.main.async {
+                guard self.chosenApp == app else { return }
+                self.appItems = items
+                self.appRunning = running
+                self.findingFiles = false
+            }
+        }
+    }
+
+    /// An app dropped on the panel.
+    func choose(url: URL) {
+        guard let app = InstalledApp(url: url) else { status = "That is not an app."; return }
+        guard !app.isProtected else { status = "\(app.name) belongs to macOS or is this app; it cannot be uninstalled here."; return }
+        if !apps.contains(app) { apps.append(app) }
+        choose(app)
+    }
+
+    func quitChosenApp() {
+        guard let app = chosenApp else { return }
+        for r in NSWorkspace.shared.runningApplications where r.bundleIdentifier == app.bundleID { r.terminate() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if self.chosenApp == app { self.choose(app) } }
+    }
+
+    func openUninstaller() {
+        if let u = appUninstaller { NSWorkspace.shared.openApplication(at: u, configuration: .init()) }
+    }
+
+    func uninstall() {
+        let items = appSelectedItems
+        guard !items.isEmpty, !busy, let app = chosenApp else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let index = AppIndex.live()
+            let open = PathSet.openFiles(under: FS.openFileRoots)
+            let r = self.cleaner.clean(items, index: index, open: open,
+                                       appFirst: items.contains { $0.url == app.url } ? app.url : nil, subject: app.name)
+            DispatchQueue.main.async {
+                self.banner = r
+                self.busy = false
+                self.canRestore = self.cleaner.canRestore
+                self.refreshTrash()
+                self.refreshStats()
+                if !FileManager.default.fileExists(atPath: app.url.path) {
+                    self.apps.removeAll { $0 == app }
+                    self.chosenApp = nil
+                    self.appItems = []
+                    self.appSelection = []
+                } else if !r.failed {
+                    self.choose(app)    // partly done: list what is left; after a failure keep the ticks for a retry
+                }
+            }
+        }
+    }
+
     // MARK: - Actions
 
     func scan() {
@@ -260,6 +405,7 @@ final class AppModel: ObservableObject {
                 self.refreshTrash()
                 self.refreshStats()
                 if !r.done.isEmpty && self.scanned { self.scan() }
+                if self.showUninstall { self.apps = []; self.loadApps(); if let a = self.chosenApp { self.choose(a) } }
             }
         }
     }
