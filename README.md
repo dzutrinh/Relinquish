@@ -109,6 +109,7 @@ The **Trash** box at the bottom of the sidebar shows what is in the Trash. **Emp
 
 - Items that carry the app's id are marked **Safe to clean**; folders that only share its name are marked **Review first**. Folders another installed app also uses are not listed.
 - While the app is running, its files are left alone; **Quit** closes it first.
+- The app itself is moved first. If it cannot be moved, none of its data is touched, so no app is left half-uninstalled, and the banner says why.
 - If the app comes with its own uninstaller, Relinquish points to it: vendor uninstallers can also remove drivers and system parts outside these folders.
 - Apple's apps and Relinquish itself are not listed. **Restore** brings an uninstalled app back until the Trash is emptied.
 
@@ -122,6 +123,7 @@ Each item is checked again with administrator rights right before it moves: it m
 
 - Everything happens on your Mac. Relinquish does not connect to the internet, and there is no analytics or tracking.
 - It asks Finder to empty the Trash, so macOS asks once whether Relinquish may control Finder.
+- Uninstalling an app needs macOS's App Management permission; macOS asks for it the first time.
 - Items owned by the system move only after you approve the macOS password dialog.
 
 ## Troubleshooting
@@ -137,6 +139,15 @@ Each item is checked again with administrator rights right before it moves: it m
 ## Uninstall
 
 Quit Relinquish, then move it from the Applications folder in your home folder to the Trash. To also remove its cleanup history and settings, delete `~/Library/Application Support/Relinquish` and `~/Library/Preferences/app.relinquish.Relinquish.plist`.
+
+## Disclaimer
+
+Relinquish is provided as is, without warranty of any kind (see [LICENSE](LICENSE)). You use it at your own risk.
+
+- Relinquish only suggests. You decide what to remove, so check every item before you confirm, especially those marked **Review first**.
+- Items go to the Trash and can be restored, but **Empty…** deletes them permanently. Keep a backup of your Mac, for example with Time Machine.
+- Removing caches, settings or apps can make an app forget its preferences or sign you out. The author is not responsible for any loss of data or other damage that results from using Relinquish.
+- Relinquish is not affiliated with or endorsed by Apple or the makers of any app it mentions. App names and trademarks belong to their owners.
 
 ## Licence
 
