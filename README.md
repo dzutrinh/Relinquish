@@ -33,6 +33,9 @@ Select the areas to scan in the sidebar; your choice is saved.
 | Leftover web data | cookies, web storage and saved windows of removed apps |
 | Broken login items | login items that start a program that no longer exists |
 | Developer tools | leftovers of code editors and IDEs, and build tool caches (see below) |
+| Device firmware | iPhone and iPad software updates (`.ipsw`) Finder or Apple Configurator downloaded; downloaded again when needed |
+| Unfinished downloads | browser downloads that never finished (`.crdownload`, `.download`, `.part`, `.opdownload`) in your download folders; left alone while open or changed in the last day |
+| Large files | big files in your home folder (500 MB or more; change it in the Scan menu) with when you last opened them, always "Review first"; skips Library, apps, Photos and Music libraries, virtual machines and cloud files not on this Mac |
 | System-wide leftovers | leftovers of removed apps in `/Library`: caches, logs, data, settings, background services and helpers |
 
 ### Developer tools
@@ -41,9 +44,10 @@ Select the areas to scan in the sidebar; your choice is saved.
 |---|---|
 | VS Code, VS Code Insiders, VSCodium, Cursor, Windsurf, Antigravity, Trae, Kiro, Void, Positron | workspace state for project folders that no longer exist, code caches of older editor versions, extension versions the editor no longer uses, dictation runtimes |
 | JetBrains IDEs, Android Studio | caches, logs and settings left by older IDE versions |
-| Xcode | build products (DerivedData), previews, documentation and simulator caches, device symbols, archives |
+| Xcode | build products (DerivedData), Xcode's cache, previews, documentation and simulator caches, device symbols, archives |
 | Sublime Text, Zed | Sublime's symbol index, tools Zed downloaded |
-| Build tools | npm, Gradle, Maven, Cargo, Go, Dart/Flutter, Bun, pnpm, CocoaPods |
+| Build tools | npm, pip, Homebrew, Gradle, Maven, Cargo, Go, Dart/Flutter, Bun, pnpm, CocoaPods |
+| Docker | the size of Docker Desktop's disk, shown only: free it from Docker itself (`docker system prune`) |
 | Other | Android emulators and system images, `~/.cache` folders, core dumps |
 
 ## Screenshots

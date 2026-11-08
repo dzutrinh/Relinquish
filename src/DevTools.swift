@@ -57,6 +57,19 @@ enum DevTools {
         (".android/cache", .safe, "Android tools cache; rebuilt when needed."),
     ]
 
+    /// Tool caches in ~/Library/Caches the Developer tools area claims: (folder name, owner id or process, reason).
+    static let libraryCaches: [(name: String, owner: String, reason: String)] = [
+        ("com.apple.dt.Xcode", "com.apple.dt.Xcode", "Xcode's own cache (downloads, indexes); rebuilt when needed."),
+        ("pip", "pip", "pip download cache; filled again on the next install."),
+        ("Homebrew", "brew", "Homebrew downloads (brew --cache); fetched again when needed. Same as brew cleanup --prune=all."),
+    ]
+
+    /// Docker Desktop's virtual disk (from ~/Library): shown so its size is visible, never moved.
+    static let dockerDisks = ["Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
+                              "Containers/com.docker.docker/Data/vms/0/data/Docker.qcow2",
+                              "Containers/com.docker.docker/Data/vms/0/Docker.qcow2"]
+    static let dockerReason = "Docker's virtual disk: all your images, containers and volumes (databases too). Free space from Docker itself: docker system prune, or Docker Desktop → Troubleshoot → Clean / Purge data."
+
     /// Folders outside ~/Library the cleaner may touch (paths from home), and how deep an item must be.
     static let homeRoots: [(path: String, minDepth: Int)] = {
         var r: [(String, Int)] = [(".npm", 1), (".gradle", 1), (".m2", 1), (".cargo", 1), ("go/pkg/mod", 1), (".pub-cache", 1),

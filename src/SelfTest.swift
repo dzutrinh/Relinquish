@@ -114,7 +114,8 @@ enum SelfTest {
         idx.addApp(id: "com.running.app", names: ["Running"], system: false)
         idx.addApp(id: "com.later.app", names: ["Later"], system: false)
         idx.addRunning(id: "com.running.app", names: ["Running"], system: false)
-        let open = PathSet([busy.path])
+        let dlInUse = base.appendingPathComponent("Downloads/sub/d.opdownload")
+        let open = PathSet([busy.path, dlInUse.path])
 
         // fake /Library with leftovers of a removed app
         let sysLib = base.appendingPathComponent("SysLibrary")
@@ -164,9 +165,45 @@ enum SelfTest {
         idx.addApp(id: "com.microsoft.VSCode", names: ["Visual Studio Code", "Code"], system: false)
         idx.addApp(id: "com.jetbrains.pycharm", names: ["PyCharm"], system: false)
 
+        // tool caches in ~/Library/Caches, Docker's disk, firmware, unfinished downloads, large files (home = base)
+        mk("Caches/pip/http/blob"); mk("Caches/Homebrew/downloads/blob"); mk("Caches/com.apple.dt.Xcode/blob")
+        mk("Containers/com.docker.docker/Data/vms/0/data/Docker.raw")
+        mk("iTunes/iPhone Software Updates/iPhone_old.ipsw"); mk("iTunes/iPhone Software Updates/notes.txt")
+        mk("Group Containers/K36BKF7T3D.group.com.apple.configurator/Library/Caches/Firmware/iPad_old.ipsw")
+        func aged(_ u: URL) -> URL {
+            try? fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86_400 * 3)], ofItemAtPath: u.path); return u
+        }
+        let dl = base.appendingPathComponent("Downloads"), desk = base.appendingPathComponent("Desktop")
+        let dl2 = base.appendingPathComponent("Dl2")
+        let big = Data(repeating: 1, count: 2_000_000)
+        _ = aged(mk("a.iso.crdownload", under: dl))
+        mk("b.zip.part", under: dl)                                   // changed just now
+        let sb = aged(mk("c.dmg.download/c.dmg", under: dl)); _ = aged(sb.deletingLastPathComponent())
+        _ = aged(mk("sub/d.opdownload", under: dl))                   // open in a program
+        _ = aged(mk("bigpart.mov.crdownload", under: dl, data: big))
+        _ = aged(mk("e.crdownload", under: desk))
+        _ = aged(mk("Deep/f.crdownload", under: desk))                // Desktop: top level only
+        _ = aged(mk("Documents/g.part", under: base))                 // not a download folder
+        _ = aged(mk("h.crdownload", under: dl2))                      // Chrome saves here
+        mk("Application Support/Google/Chrome/Default/Preferences",
+           data: Data("{\"download\":{\"default_directory\":\"\(dl2.path)\"}}".utf8))
+        mk("Movies/big.mov", under: base, data: big)
+        mk("Movies/small.mov", under: base)
+        mk("Music/Music/Media/song.m4a", under: base, data: big)
+        mk("VMs/disk.vmdk", under: base, data: big)
+        mk(".hidden/big.bin", under: base, data: big)
+        mk("Applications/Big.app/Contents/big.bin", under: base, data: big)
+        mk("Pictures/Photos Library.photoslibrary/originals/big.heic", under: base, data: big)
+        mk("Big.bin", data: big)                                      // in Library
+        let outsideHome = URL(fileURLWithPath: base.path + "-outside")
+        defer { try? fm.removeItem(at: outsideHome) }
+        mk("huge.bin", under: outsideHome, data: big)
+        try? fm.createSymbolicLink(at: base.appendingPathComponent("LinkDir"), withDestinationURL: outsideHome)
+
         var steps: [Double] = []
         let r = Scanner(index: idx, open: open, areas: Set(ScanArea.allCases), library: lib,
-                        systemCaches: sysCaches, systemLogs: sysLogs, systemLibrary: sysLib, cores: coresDir).scan { _, f in steps.append(f) }
+                        systemCaches: sysCaches, systemLogs: sysLogs, systemLibrary: sysLib, cores: coresDir,
+                        largeFileMin: 1_000_000).scan { _, f in steps.append(f) }
         check(!steps.isEmpty && steps.last == 1 && zip(steps, steps.dropFirst()).allSatisfy { $0.0 <= $0.1 + 0.0001 },
               "progress rises to 100% (\(steps.count) updates)")
         func cand(_ rel: String, under root: URL? = nil) -> Candidate? {
@@ -227,6 +264,30 @@ enum SelfTest {
         check(tier(".cache/huggingface", under: base) == .review, "dev: model caches need review")
         check(tier("core.4242", under: coresDir) == .review, "dev: core dumps found")
         check(!r.candidates.contains { $0.url.path.contains("/.ssh") }, "dev: ssh keys never scanned")
+        check(cand("Caches/pip")?.area == .developer && tier("Caches/pip") == .safe && tier("Caches/Homebrew") == .safe
+              && tier("Caches/com.apple.dt.Xcode") == .safe, "dev: pip, Homebrew and Xcode caches offered as developer caches")
+        check(tier("Containers/com.docker.docker/Data/vms/0/data/Docker.raw") == .blocked
+              && cand("Containers/com.docker.docker/Data/vms/0/data/Docker.raw")?.reason.contains("prune") == true,
+              "dev: Docker disk is shown but left alone, pointing to Docker's own cleanup")
+        check(tier("iTunes/iPhone Software Updates/iPhone_old.ipsw") == .safe
+              && tier("Group Containers/K36BKF7T3D.group.com.apple.configurator/Library/Caches/Firmware/iPad_old.ipsw") == .safe,
+              "firmware: Finder and Configurator .ipsw files are safe")
+        check(tier("iTunes/iPhone Software Updates/notes.txt") == nil, "firmware: only .ipsw files")
+        check(tier("a.iso.crdownload", under: dl) == .safe && tier("c.dmg.download", under: dl) == .safe
+              && tier("e.crdownload", under: desk) == .safe && tier("h.crdownload", under: dl2) == .safe,
+              "downloads: old unfinished downloads are safe (Downloads, Safari bundle, Desktop, browser folder)")
+        check(tier("b.zip.part", under: dl) == .blocked, "downloads: a recently changed download is left alone")
+        check(tier("sub/d.opdownload", under: dl) == .blocked, "downloads: an open download is left alone")
+        check(tier("Deep/f.crdownload", under: desk) == nil && tier("Documents/g.part", under: base) == nil,
+              "downloads: only download folders are searched")
+        check(cand("Movies/big.mov", under: base)?.tier == .review && cand("Movies/big.mov", under: base)?.reason.contains("Last opened") == true,
+              "large: big file needs review and shows when it was last opened")
+        check(tier("Movies/small.mov", under: base) == nil, "large: files under the size setting are not listed")
+        check(tier("bigpart.mov.crdownload", under: dl) == .safe && !r.candidates.contains { $0.area == .largeFiles && $0.url.lastPathComponent == "bigpart.mov.crdownload" },
+              "large: unfinished downloads are listed once, as downloads")
+        let largeSkipped = ["Music/Music/Media/song.m4a", "VMs/disk.vmdk", ".hidden/big.bin", "Applications/Big.app/Contents/big.bin",
+                            "Pictures/Photos Library.photoslibrary/originals/big.heic", "Library/Big.bin", "LinkDir/huge.bin"]
+        check(largeSkipped.allSatisfy { tier($0, under: base) == nil }, "large: skips Library, apps, media libraries, VMs, hidden folders, links")
 
         // --- cleaner safeguards
         let adminRoots = ["Caches", "Logs", "Application Support", "Preferences", "LaunchAgents", "LaunchDaemons",
@@ -244,6 +305,24 @@ enum SelfTest {
             Candidate(url: base.appendingPathComponent(".ssh/id_ed25519"), area: .developer, tier: .safe, reason: ""),
             Candidate(url: base.appendingPathComponent(".npm"), area: .developer, tier: .safe, reason: ""),
             Candidate(url: vsx.appendingPathComponent("pub.ext-2.0.0"), area: .appCaches, tier: .safe, reason: ""),
+            // new areas: only their exact locations
+            Candidate(url: lib.appendingPathComponent("Containers/com.docker.docker/Data/vms/0/data/Docker.raw"), area: .developer, tier: .safe, reason: ""),
+            Candidate(url: lib.appendingPathComponent("iTunes/iPhone Software Updates/notes.txt"), area: .firmware, tier: .safe, reason: ""),
+            Candidate(url: lib.appendingPathComponent("iTunes/iPhone Software Updates"), area: .firmware, tier: .safe, reason: ""),
+            Candidate(url: lib.appendingPathComponent("iTunes/iPhone Software Updates/iPhone_old.ipsw"), area: .appCaches, tier: .safe, reason: ""),
+            Candidate(url: dl.appendingPathComponent("b.zip.part"), area: .partialDownloads, tier: .safe, reason: ""),
+            Candidate(url: dl.appendingPathComponent("sub/d.opdownload"), area: .partialDownloads, tier: .safe, reason: ""),
+            Candidate(url: base.appendingPathComponent("Documents/g.part"), area: .partialDownloads, tier: .safe, reason: ""),
+            Candidate(url: desk.appendingPathComponent("Deep/f.crdownload"), area: .partialDownloads, tier: .safe, reason: ""),
+            Candidate(url: base.appendingPathComponent("Movies/small.mov"), area: .partialDownloads, tier: .safe, reason: ""),
+            Candidate(url: base.appendingPathComponent("Music/Music/Media/song.m4a"), area: .largeFiles, tier: .review, reason: ""),
+            Candidate(url: base.appendingPathComponent("VMs/disk.vmdk"), area: .largeFiles, tier: .review, reason: ""),
+            Candidate(url: base.appendingPathComponent(".hidden/big.bin"), area: .largeFiles, tier: .review, reason: ""),
+            Candidate(url: base.appendingPathComponent("Applications/Big.app/Contents/big.bin"), area: .largeFiles, tier: .review, reason: ""),
+            Candidate(url: lib.appendingPathComponent("Big.bin"), area: .largeFiles, tier: .review, reason: ""),
+            Candidate(url: base.appendingPathComponent("LinkDir/huge.bin"), area: .largeFiles, tier: .review, reason: ""),
+            Candidate(url: base.appendingPathComponent("Movies"), area: .largeFiles, tier: .review, reason: ""),
+            Candidate(url: base.appendingPathComponent("Movies/small.mov"), area: .appCaches, tier: .safe, reason: ""),
         ]
         idx.addRunning(id: "com.later.app", names: ["Later"], system: false)   // started after the scan
         // treat the fake system leftovers as root-owned so they take the administrator path
@@ -281,6 +360,23 @@ enum SelfTest {
         check(exists(".npm", under: base), "dev: refuses a whole tool folder")
         check(exists("pub.ext-2.0.0", under: vsx), "dev: refuses developer folders for other areas")
         check(!exists("core.4242", under: coresDir), "dev: core dump moves")
+        check(!exists("Caches/pip") && !exists("Caches/Homebrew") && !exists("Caches/com.apple.dt.Xcode"), "dev: pip, Homebrew and Xcode caches move")
+        check(exists("Containers/com.docker.docker/Data/vms/0/data/Docker.raw"), "dev: never moves Docker's disk, even if asked")
+        check(!exists("iTunes/iPhone Software Updates/iPhone_old.ipsw")
+              && !exists("Group Containers/K36BKF7T3D.group.com.apple.configurator/Library/Caches/Firmware/iPad_old.ipsw"), "firmware: .ipsw files move")
+        check(exists("iTunes/iPhone Software Updates/notes.txt"),
+              "firmware: refuses other files in the firmware folders")
+        check(exists("iTunes/iPhone Software Updates") && rep.skipped.contains { $0.path.hasSuffix("iPhone Software Updates") },
+              "firmware: refuses the folder itself")
+        check(!exists("a.iso.crdownload", under: dl) && !exists("c.dmg.download", under: dl) && !exists("e.crdownload", under: desk)
+              && !exists("h.crdownload", under: dl2), "downloads: old unfinished downloads move")
+        check(exists("b.zip.part", under: dl) && exists("sub/d.opdownload", under: dl), "downloads: refuses recent or open downloads even if asked")
+        check(exists("Documents/g.part", under: base) && exists("Deep/f.crdownload", under: desk) && exists("Movies/small.mov", under: base),
+              "downloads: refuses files outside the download folders or not unfinished downloads")
+        check(largeSkipped.allSatisfy { exists($0, under: base) } && rep.skipped.contains { $0.path.hasSuffix("LinkDir/huge.bin") && $0.why.contains("link") },
+              "large: refuses skipped folders, VMs, hidden folders and links even if asked")
+        check(exists("Movies", under: base), "large: refuses a folder")
+        check(!exists("Movies/big.mov", under: base), "large: moves a ticked large file")
 
         // --- space recovered: right after the clean everything waits in the (fake) Trash
         let hist = base.appendingPathComponent("History")

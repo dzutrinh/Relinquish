@@ -35,10 +35,8 @@ enum FS {
     static let systemLogs = URL(fileURLWithPath: "/Library/Logs")
     static let systemLibrary = URL(fileURLWithPath: "/Library")
 
-    /// Everywhere a candidate can live; lsof results are kept only under these.
-    static var openFileRoots: [String] {
-        [library.path, systemCaches.path, systemLogs.path, "/cores"] + DevTools.homeRoots.map { home.appendingPathComponent($0.path).path }
-    }
+    /// Everywhere a candidate can live (the whole home folder: downloads and large files too); lsof results are kept only under these.
+    static var openFileRoots: [String] { [home.path, systemCaches.path, systemLogs.path, "/cores"] }
 
     /// Allocated size in bytes, never following symbolic links; nil when unreadable.
     static func size(of url: URL) -> Int64? {

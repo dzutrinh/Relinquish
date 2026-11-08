@@ -15,6 +15,8 @@ final class AppModel: ObservableObject {
     @Published var candidates: [Candidate] = []
     @Published var selection = Set<String>()
     @Published var areas: Set<ScanArea> { didSet { saveAreas() } }
+    /// Smallest size the Large files area lists, in MB.
+    @Published var largeFileMB: Int { didSet { if persistAreas { UserDefaults.standard.set(largeFileMB, forKey: largeKey) } } }
     @Published var busy = false
     @Published var scanning = false
     @Published var progress: Double = 0
@@ -54,6 +56,7 @@ final class AppModel: ObservableObject {
     let cleaner = Cleaner()
     let trash = TrashBin.user
     private let areasKey = "scanAreas"
+    private let largeKey = "largeFileMinMB"
     private var icons: [String: NSImage?] = [:]
 
     init() {
@@ -65,6 +68,8 @@ final class AppModel: ObservableObject {
         } else {
             areas = ScanArea.defaults
         }
+        let mb = UserDefaults.standard.integer(forKey: largeKey)
+        largeFileMB = HomeAreas.largeChoicesMB.contains(mb) ? mb : HomeAreas.defaultLargeMB
         canRestore = cleaner.canRestore
         refreshTrash()
         refreshStats()
@@ -328,6 +333,7 @@ final class AppModel: ObservableObject {
     func scan() {
         guard !busy else { return }
         let chosen = areas
+        let largeMin = Int64(largeFileMB) * 1_000_000
         guard !chosen.isEmpty else { status = "Tick at least one area to scan."; return }
         busy = true
         scanning = true
@@ -339,7 +345,7 @@ final class AppModel: ObservableObject {
             self.post("Checking which files are open…", 0.08)
             let open = PathSet.openFiles(under: FS.openFileRoots)
             self.post("Scanning…", 0.15)
-            let result = Scanner(index: index, open: open, areas: chosen).scan { step, f in
+            let result = Scanner(index: index, open: open, areas: chosen, largeFileMin: largeMin).scan { step, f in
                 self.post("\(step)…", 0.15 + 0.85 * f)
             }
             DispatchQueue.main.async { self.apply(result) }

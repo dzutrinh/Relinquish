@@ -191,6 +191,8 @@ final class Cleaner {
         let home = library.deletingLastPathComponent()
         if c.area == .appRemoval {
             if let why = appRemovalScope(c, url, index: index) { return why }
+        } else if HomeAreas.areas.contains(c.area) {
+            if let why = HomeAreas.refusal(c, url: url, home: home) { return why }
         } else if let dev = DevTools.homeRoots.first(where: { comps.starts(with: home.appendingPathComponent($0.path).standardizedFileURL.pathComponents) }) {
             let root = home.appendingPathComponent(dev.path).standardizedFileURL
             guard c.area == .developer else { return "it is outside the folders this app cleans" }

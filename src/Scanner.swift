@@ -18,6 +18,7 @@ final class Scanner {
     let index: AppIndex
     let open: PathSet
     let areas: Set<ScanArea>
+    let largeFileMin: Int64
     private let fm = FileManager.default
 
     private var found: [String: Candidate] = [:]
@@ -26,7 +27,9 @@ final class Scanner {
 
     init(index: AppIndex, open: PathSet, areas: Set<ScanArea>, library: URL = FS.library,
          systemCaches: URL? = FS.systemCaches, systemLogs: URL? = FS.systemLogs,
-         systemLibrary: URL? = FS.systemLibrary, cores: URL? = URL(fileURLWithPath: "/cores")) {
+         systemLibrary: URL? = FS.systemLibrary, cores: URL? = URL(fileURLWithPath: "/cores"),
+         largeFileMin: Int64 = Int64(HomeAreas.defaultLargeMB) * 1_000_000) {
+        self.largeFileMin = largeFileMin
         self.index = index
         self.open = open
         self.areas = areas
@@ -46,6 +49,9 @@ final class Scanner {
             steps.append(("JetBrains IDEs", scanJetBrains))
             steps.append(("Build tool caches", scanBuildCaches))
         }
+        if areas.contains(.firmware) { steps.append(("Device firmware", scanFirmware)) }
+        if areas.contains(.partialDownloads) { steps.append(("Unfinished downloads", scanPartialDownloads)) }
+        if areas.contains(.largeFiles) { steps.append(("Large files", scanLargeFiles)) }
         if areas.contains(.oldVersions) { steps.append(("Old app versions", scanOldVersions)) }
         if areas.contains(.appCaches) { steps.append(("Cache folders in app data", scanAppDataFolders)) }
         if areas.contains(.appCaches) || areas.contains(.systemCaches) { steps.append(("Caches", scanCaches)) }
@@ -138,6 +144,22 @@ final class Scanner {
         if fm.fileExists(atPath: docs.path) {
             add(docs, .developer, xcodeRunning ? .blocked : .safe, "Xcode documentation cache; rebuilt when needed.", owner: "com.apple.dt.Xcode")
         }
+        for t in DevTools.libraryCaches {
+            let u = lib("Caches/\(t.name)")
+            guard isNonEmpty(u) else { continue }
+            if t.owner == "com.apple.dt.Xcode" {
+                add(u, .developer, xcodeRunning ? .blocked : .safe,
+                    xcodeRunning ? "Xcode is running. Quit it to clean its cache." : t.reason, owner: t.owner)
+            } else {
+                addCache(u, .developer, owner: t.owner, reason: t.reason)
+            }
+        }
+        // Docker Desktop's disk: shown, never offered (volumes can hold databases)
+        let dockerRunning = index.runIDs.contains("com.docker.docker")
+        for d in DevTools.dockerDisks where fm.fileExists(atPath: lib(d).path) {
+            add(lib(d), .developer, .blocked, (dockerRunning ? "Docker is running. " : "") + DevTools.dockerReason,
+                owner: "com.docker.docker", label: "Docker disk image")
+        }
         let archives = lib("Developer/Xcode/Archives")
         if fm.fileExists(atPath: archives.path) {
             add(archives, .developer, .review, "App archives; needed to read crash reports of builds you shipped.")
@@ -213,7 +235,7 @@ final class Scanner {
         for u in items {
             let name = u.lastPathComponent
             if isOwn(name) { continue }
-            if areas.contains(.developer) && name == "JetBrains" { continue }
+            if areas.contains(.developer) && (name == "JetBrains" || DevTools.libraryCaches.contains { $0.name == name }) { continue }
             if index.isApple(name) {
                 guard areas.contains(.systemCaches), !Rules.isAppleCacheDenied(name) else { result.protectedCount += 1; continue }
                 addCache(u, .systemCaches, owner: name, reason: "macOS cache; rebuilt when needed.")
@@ -573,6 +595,75 @@ final class Scanner {
             }
             if installedByApple(u) { continue }
             add(u, .systemLeftovers, .review, "Privileged helper that no system service starts any more.", admin: !movable(u))
+        }
+    }
+
+    // MARK: - Firmware, unfinished downloads, large files
+
+    private func scanFirmware() {
+        for root in HomeAreas.firmwareRoots {
+            for u in children(homeURL(root)) where u.pathExtension.lowercased() == "ipsw" && HomeAreas.isRegularFile(u.path) {
+                add(u, .firmware, .safe, "iPhone or iPad software that was downloaded for an update or restore; downloaded again when needed.")
+            }
+        }
+    }
+
+    private func scanPartialDownloads() {
+        let now = Date()
+        for dir in HomeAreas.downloadDirs(home: home) {
+            var queue: [(URL, Int)] = [(dir.url, 0)]
+            var visited = 0
+            while !queue.isEmpty, visited < 5000 {
+                let (d, depth) = queue.removeFirst()
+                visited += 1
+                for u in children(d) {
+                    if HomeAreas.isPartial(u) {
+                        if FS.isDirectory(u) && u.pathExtension.lowercased() != "download" { continue }
+                        let browser = HomeAreas.partialExts[u.pathExtension.lowercased()] ?? "browser"
+                        let age = now.timeIntervalSince(HomeAreas.lastChange(u))
+                        if age < HomeAreas.partialAge {
+                            add(u, .partialDownloads, .blocked, "Unfinished \(browser) download that changed in the last day; it may still be downloading.")
+                        } else {
+                            let days = Int(age / 86_400)
+                            add(u, .partialDownloads, .safe, "Unfinished \(browser) download, untouched for \(days) day\(days == 1 ? "" : "s"). Download it again if you still need it.")
+                        }
+                    } else if dir.deep, depth < 4, FS.isDirectory(u), !FS.isPackage(u) {
+                        queue.append((u, depth + 1))
+                    }
+                }
+            }
+        }
+    }
+
+    private static let dateFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .none
+        return f
+    }()
+
+    /// Regular files at least `largeFileMin` bytes in the home folder, outside the folders HomeAreas skips.
+    private func scanLargeFiles() {
+        guard let e = fm.enumerator(atPath: home.path) else { return }
+        var seen = 0
+        while let rel = e.nextObject() as? String {
+            seen += 1
+            if seen > 3_000_000 { break }
+            let parts = rel.split(separator: "/").map(String.init)
+            let name = parts.last ?? rel
+            let type = e.fileAttributes?[.type] as? FileAttributeType
+            if type == .typeDirectory {
+                let u = home.appendingPathComponent(rel)
+                if HomeAreas.largeExcluded(parts) || name == "node_modules" || (name.contains(".") && FS.isPackage(u)) { e.skipDescendants() }
+                continue
+            }
+            guard type == .typeRegular, let size = (e.fileAttributes?[.size] as? NSNumber)?.int64Value, size >= largeFileMin,
+                  !HomeAreas.largeExcluded(parts), !HomeAreas.isPartial(URL(fileURLWithPath: name)) else { continue }
+            let u = home.appendingPathComponent(rel)
+            if HomeAreas.isDataless(u.path) { continue }
+            let changed = (e.fileAttributes?[.modificationDate] as? Date).map { Scanner.dateFmt.string(from: $0) } ?? "unknown"
+            let opened = AppFinder.lastUsed(u).map { "Last opened \(Scanner.dateFmt.string(from: $0))" } ?? "Last opened: unknown"
+            add(u, .largeFiles, .review, "\(opened); last changed \(changed). Check you no longer need it.")
         }
     }
 

@@ -33,6 +33,9 @@ extension ScanArea {
         case .leftoverWeb: return "globe"
         case .launchAgents: return "power"
         case .developer: return "hammer.fill"
+        case .firmware: return "iphone"
+        case .partialDownloads: return "arrow.down.circle.fill"
+        case .largeFiles: return "scalemass.fill"
         case .systemLeftovers: return "lock.shield.fill"
         case .appRemoval: return "xmark.app.fill"
         }
@@ -50,6 +53,9 @@ extension ScanArea {
         case .leftoverWeb: return .cyan
         case .launchAgents: return .red
         case .developer: return .gray
+        case .firmware: return .green
+        case .partialDownloads: return .yellow
+        case .largeFiles: return Color(red: 0.45, green: 0.35, blue: 0.95)
         case .systemLeftovers: return .mint
         case .appRemoval: return .red
         }
@@ -172,6 +178,8 @@ struct Sidebar: View {
                     Menu {
                         Button("Tick All") { ScanArea.scannable.forEach { model.toggleArea($0, true) } }
                         Button("Recommended") { model.areas = ScanArea.defaults }
+                        Divider()
+                        LargeSizeMenu(model: model)
                     } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
@@ -188,6 +196,8 @@ struct AreaRow: View {
     @ObservedObject var model: AppModel
     let area: ScanArea
 
+    static func sizeLabel(_ mb: Int) -> String { mb >= 1000 ? "\(mb / 1000) GB" : "\(mb) MB" }
+
     var body: some View {
         HStack(spacing: 8) {
             CheckBox(state: model.areas.contains(area) ? .on : .off, disabled: model.busy) {
@@ -202,7 +212,20 @@ struct AreaRow: View {
             let b = model.areaBytes(area)
             if model.scanned && b > 0 { Text(Fmt.bytes(b)).font(.callout).foregroundColor(.secondary).monospacedDigit() }
         }
-        .help(area.detail)
+        .help(area == .largeFiles ? area.detail + " Lists files of \(Self.sizeLabel(model.largeFileMB)) or more (change it in the … menu or by right-clicking)." : area.detail)
+        .contextMenu { if area == .largeFiles { LargeSizeMenu(model: model) } }
+    }
+}
+
+/// Choice of the smallest size the Large files area lists.
+struct LargeSizeMenu: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Picker("Large files: at least", selection: $model.largeFileMB) {
+            ForEach(HomeAreas.largeChoicesMB, id: \.self) { Text(AreaRow.sizeLabel($0)).tag($0) }
+        }
+        .disabled(model.busy)
     }
 }
 

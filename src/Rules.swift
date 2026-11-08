@@ -3,7 +3,8 @@ import Foundation
 /// What the user can choose to scan. Each candidate belongs to exactly one area.
 enum ScanArea: String, CaseIterable, Identifiable, Codable {
     case appCaches, systemCaches, appLogs, systemLogs, oldVersions
-    case leftoverSettings, leftoverData, leftoverWeb, launchAgents, developer, systemLeftovers
+    case leftoverSettings, leftoverData, leftoverWeb, launchAgents, developer
+    case firmware, partialDownloads, largeFiles, systemLeftovers
     /// Not a scan area: items of an app removed with the Uninstall panel (counted in Space Recovered).
     case appRemoval
 
@@ -21,6 +22,9 @@ enum ScanArea: String, CaseIterable, Identifiable, Codable {
         case .leftoverWeb: return "Leftover web data"
         case .launchAgents: return "Broken login items"
         case .developer: return "Developer tools"
+        case .firmware: return "Device firmware"
+        case .partialDownloads: return "Unfinished downloads"
+        case .largeFiles: return "Large files"
         case .systemLeftovers: return "System-wide leftovers"
         case .appRemoval: return "Uninstalled apps"
         }
@@ -37,7 +41,10 @@ enum ScanArea: String, CaseIterable, Identifiable, Codable {
         case .leftoverData: return "Application Support folders with no matching app. Always review."
         case .leftoverWeb: return "Cookies, web storage and saved window state of removed apps."
         case .launchAgents: return "Login items that start a program that no longer exists."
-        case .developer: return "Leftovers of code editors and IDEs (VS Code, Cursor, JetBrains, Xcode, Sublime, Zed…) and build tool caches (npm, Gradle, Maven, Cargo, Go…)."
+        case .developer: return "Leftovers of code editors and IDEs (VS Code, Cursor, JetBrains, Xcode, Sublime, Zed…) and build tool caches (Xcode, npm, pip, Homebrew, Gradle, Maven, Cargo, Go…). Docker's disk is only shown: free it from Docker itself."
+        case .firmware: return "iPhone and iPad software updates (.ipsw) that Finder or Apple Configurator downloaded. Downloaded again when needed."
+        case .partialDownloads: return "Browser downloads that never finished (.crdownload, .download, .part, .opdownload) in your download folders. Left alone while open or changed in the last day."
+        case .largeFiles: return "Big files in your home folder, with when you last opened them. Skips Library, apps, Photos and Music libraries, virtual machines and cloud files not on this Mac. Always review."
         case .systemLeftovers: return "Leftovers of removed apps in /Library: caches, logs, data, settings, background services. Moving them asks for your password."
         case .appRemoval: return "Apps removed with Uninstall, together with their data."
         }
@@ -47,7 +54,8 @@ enum ScanArea: String, CaseIterable, Identifiable, Codable {
     static var scannable: [ScanArea] { allCases.filter { $0 != .appRemoval } }
 
     static let defaults: Set<ScanArea> = [.appCaches, .appLogs, .oldVersions, .leftoverSettings,
-                                           .leftoverData, .leftoverWeb, .launchAgents, .developer]
+                                           .leftoverData, .leftoverWeb, .launchAgents, .developer,
+                                           .firmware, .partialDownloads]
 }
 
 enum Tier: Int, CaseIterable, Identifiable {
