@@ -110,6 +110,27 @@ enum HomeAreas {
         return lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG
     }
 
+    // MARK: Metal shader caches
+
+    /// Cache folder names macOS's Metal compiler writes in the user cache folder (/private/var/folders/…/C).
+    static let metalNames: Set<String> = ["com.apple.metal", "com.apple.metalfe", "com.apple.gpuarchiver"]
+    /// Smaller per-app folders are not listed (hundreds of them, a few hundred KB each).
+    static let metalMinBytes: Int64 = 5_000_000
+
+    /// Why a Metal cache item may not be moved, or nil: only <root>/X, <root>/<app>/X or <root>/<app>/<sub>/X.
+    static func metalRefusal(_ url: URL, root: URL?) -> String? {
+        guard let root = root?.standardizedFileURL else { return "this Mac's cache folder is unknown" }
+        let comps = url.pathComponents, rc = root.pathComponents
+        guard comps.count > rc.count, comps.starts(with: rc) else { return "it is outside the folders this app cleans" }
+        let rel = Array(comps.dropFirst(rc.count))
+        guard (1...3).contains(rel.count), metalNames.contains(rel.last!) else { return "it is not a Metal shader cache" }
+        if rel.dropLast().contains(where: { $0.hasPrefix(".") || metalNames.contains($0) }) { return "it is not a Metal shader cache" }
+        var st = stat()
+        guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return "it is not a cache folder" }
+        if realParent(url).map({ $0 == real(root) || $0.hasPrefix(real(root) + "/") }) != true { return "the path passes through a link" }
+        return nil
+    }
+
     // MARK: Cleaner allowlist
 
     /// Why an item of these areas may not be moved, or nil when it is in scope (common checks follow).

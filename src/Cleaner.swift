@@ -70,6 +70,7 @@ final class Cleaner {
     let adminRunner: AdminRunner
     let trashDir: URL
     let appRoots: [URL]
+    let metalRoot: URL?
     private let fm = FileManager.default
 
     /// System folders whose root-owned leftovers may be moved with the user's password.
@@ -86,7 +87,9 @@ final class Cleaner {
          historyDir: URL = FS.library.appendingPathComponent("Application Support/Relinquish/History"),
          adminRoots: [URL] = Cleaner.systemAdminRoots, adminRunner: AdminRunner = SystemAdminRunner(),
          trashDir: URL = FS.trash,
-         appRoots: [URL] = [URL(fileURLWithPath: "/Applications"), FS.home.appendingPathComponent("Applications")]) {
+         appRoots: [URL] = [URL(fileURLWithPath: "/Applications"), FS.home.appendingPathComponent("Applications")],
+         metalRoot: URL? = FS.userCacheDir) {
+        self.metalRoot = metalRoot
         self.library = library
         self.systemRoots = systemRoots
         self.trasher = trasher
@@ -191,6 +194,8 @@ final class Cleaner {
         let home = library.deletingLastPathComponent()
         if c.area == .appRemoval {
             if let why = appRemovalScope(c, url, index: index) { return why }
+        } else if c.area == .metalCaches {
+            if let why = HomeAreas.metalRefusal(url, root: metalRoot) { return why }
         } else if HomeAreas.areas.contains(c.area) {
             if let why = HomeAreas.refusal(c, url: url, home: home) { return why }
         } else if let dev = DevTools.homeRoots.first(where: { comps.starts(with: home.appendingPathComponent($0.path).standardizedFileURL.pathComponents) }) {

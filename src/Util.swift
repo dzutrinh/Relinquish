@@ -35,8 +35,16 @@ enum FS {
     static let systemLogs = URL(fileURLWithPath: "/Library/Logs")
     static let systemLibrary = URL(fileURLWithPath: "/Library")
 
+    /// This user's private cache folder (/private/var/folders/…/C), real path so it matches lsof; nil if unknown.
+    static let userCacheDir: URL? = {
+        var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard confstr(_CS_DARWIN_USER_CACHE_DIR, &buf, buf.count) > 0, let r = realpath(buf, nil) else { return nil }
+        defer { free(r) }
+        return URL(fileURLWithPath: String(cString: r))
+    }()
+
     /// Everywhere a candidate can live (the whole home folder: downloads and large files too); lsof results are kept only under these.
-    static var openFileRoots: [String] { [home.path, systemCaches.path, systemLogs.path, "/cores"] }
+    static var openFileRoots: [String] { [home.path, systemCaches.path, systemLogs.path, "/cores"] + [userCacheDir?.path].compactMap { $0 } }
 
     /// Allocated size in bytes, never following symbolic links; nil when unreadable.
     static func size(of url: URL) -> Int64? {

@@ -19,6 +19,7 @@ final class Scanner {
     let open: PathSet
     let areas: Set<ScanArea>
     let largeFileMin: Int64
+    let metalRoot: URL?
     private let fm = FileManager.default
 
     private var found: [String: Candidate] = [:]
@@ -28,7 +29,8 @@ final class Scanner {
     init(index: AppIndex, open: PathSet, areas: Set<ScanArea>, library: URL = FS.library,
          systemCaches: URL? = FS.systemCaches, systemLogs: URL? = FS.systemLogs,
          systemLibrary: URL? = FS.systemLibrary, cores: URL? = URL(fileURLWithPath: "/cores"),
-         largeFileMin: Int64 = Int64(HomeAreas.defaultLargeMB) * 1_000_000) {
+         largeFileMin: Int64 = Int64(HomeAreas.defaultLargeMB) * 1_000_000, metalRoot: URL? = FS.userCacheDir) {
+        self.metalRoot = metalRoot
         self.largeFileMin = largeFileMin
         self.index = index
         self.open = open
@@ -52,6 +54,7 @@ final class Scanner {
         if areas.contains(.firmware) { steps.append(("Device firmware", scanFirmware)) }
         if areas.contains(.partialDownloads) { steps.append(("Unfinished downloads", scanPartialDownloads)) }
         if areas.contains(.largeFiles) { steps.append(("Large files", scanLargeFiles)) }
+        if areas.contains(.metalCaches), metalRoot != nil { steps.append(("Metal shader caches", scanMetalCaches)) }
         if areas.contains(.oldVersions) { steps.append(("Old app versions", scanOldVersions)) }
         if areas.contains(.appCaches) { steps.append(("Cache folders in app data", scanAppDataFolders)) }
         if areas.contains(.appCaches) || areas.contains(.systemCaches) { steps.append(("Caches", scanCaches)) }
@@ -595,6 +598,44 @@ final class Scanner {
             }
             if installedByApple(u) { continue }
             add(u, .systemLeftovers, .review, "Privileged helper that no system service starts any more.", admin: !movable(u))
+        }
+    }
+
+    // MARK: - Metal shader caches
+
+    /// <C>/X, <C>/<app>/X and <C>/<app>/<sub>/X for X in HomeAreas.metalNames; the app folder names the owner.
+    private func scanMetalCaches() {
+        guard let root = metalRoot else { return }
+        let kinds = ["com.apple.metal": "Metal shader cache", "com.apple.metalfe": "Metal compiler cache",
+                     "com.apple.gpuarchiver": "GPU binary archive"]
+        func offer(_ u: URL, owner: String?) {
+            guard let kind = kinds[u.lastPathComponent], FS.isDirectory(u),
+                  (FS.size(of: u) ?? 0) >= HomeAreas.metalMinBytes else { return }
+            let reason = "\(kind); macOS compiles it again the next time the app draws (first launch may be a little slower)."
+            if let o = owner {
+                let app = o.hasPrefix("com.apple.WebKit.GPU+") ? String(o.dropFirst("com.apple.WebKit.GPU+".count)) : o
+                if index.isRunning(app) {
+                    add(u, .metalCaches, .blocked, "\(app) is running. Quit it and scan again to clean this.", owner: app,
+                        label: "\(app) — \(kind.lowercased())", app: app)
+                } else {
+                    add(u, .metalCaches, .safe, reason, owner: app, label: "\(app) — \(kind.lowercased())", app: app)
+                }
+            } else {
+                // shared by every app using the GPU, written while they run: review, best right after a restart
+                add(u, .metalCaches, .review, "Shared \(kind) of every app that uses the GPU; rebuilt automatically. Apps write to it while they run, so quit GPU-heavy apps (games, 3D, video) first.",
+                    label: "Shared \(kind.lowercased())")
+            }
+        }
+        for n in HomeAreas.metalNames.sorted() { offer(root.appendingPathComponent(n), owner: nil) }
+        for app in children(root) where !HomeAreas.metalNames.contains(app.lastPathComponent) && FS.isDirectory(app) {
+            for c in children(app) {
+                if kinds[c.lastPathComponent] != nil { offer(c, owner: app.lastPathComponent); continue }
+                guard FS.isDirectory(c), !FS.isPackage(c) else { continue }
+                for n in HomeAreas.metalNames.sorted() {
+                    let d = c.appendingPathComponent(n)
+                    if fm.fileExists(atPath: d.path) { offer(d, owner: app.lastPathComponent) }
+                }
+            }
         }
     }
 

@@ -33,6 +33,7 @@ Select the areas to scan in the sidebar; your choice is saved.
 | Leftover web data | cookies, web storage and saved windows of removed apps |
 | Broken login items | login items that start a program that no longer exists |
 | Developer tools | leftovers of code editors and IDEs, and build tool caches (see below) |
+| Metal shader caches | compiled GPU shaders macOS keeps for each app; rebuilt when the app next draws, left alone while the app runs. The shared cache used by all apps is "Review first" |
 | Device firmware | iPhone and iPad software updates (`.ipsw`) Finder or Apple Configurator downloaded; downloaded again when needed |
 | Unfinished downloads | browser downloads that never finished (`.crdownload`, `.download`, `.part`, `.opdownload`) in your download folders; left alone while open or changed in the last day |
 | Large files | big files in your home folder (500 MB or more; change it in the Scan menu) with when you last opened them, always "Review first"; skips Library, apps, Photos and Music libraries, virtual machines and cloud files not on this Mac |

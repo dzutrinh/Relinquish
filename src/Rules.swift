@@ -4,7 +4,7 @@ import Foundation
 enum ScanArea: String, CaseIterable, Identifiable, Codable {
     case appCaches, systemCaches, appLogs, systemLogs, oldVersions
     case leftoverSettings, leftoverData, leftoverWeb, launchAgents, developer
-    case firmware, partialDownloads, largeFiles, systemLeftovers
+    case metalCaches, firmware, partialDownloads, largeFiles, systemLeftovers
     /// Not a scan area: items of an app removed with the Uninstall panel (counted in Space Recovered).
     case appRemoval
 
@@ -25,6 +25,7 @@ enum ScanArea: String, CaseIterable, Identifiable, Codable {
         case .firmware: return "Device firmware"
         case .partialDownloads: return "Unfinished downloads"
         case .largeFiles: return "Large files"
+        case .metalCaches: return "Metal shader caches"
         case .systemLeftovers: return "System-wide leftovers"
         case .appRemoval: return "Uninstalled apps"
         }
@@ -44,6 +45,7 @@ enum ScanArea: String, CaseIterable, Identifiable, Codable {
         case .developer: return "Leftovers of code editors and IDEs (VS Code, Cursor, JetBrains, Xcode, Sublime, Zed…) and build tool caches (Xcode, npm, pip, Homebrew, Gradle, Maven, Cargo, Go…). Docker's disk is only shown: free it from Docker itself."
         case .firmware: return "iPhone and iPad software updates (.ipsw) that Finder or Apple Configurator downloaded. Downloaded again when needed."
         case .partialDownloads: return "Browser downloads that never finished (.crdownload, .download, .part, .opdownload) in your download folders. Left alone while open or changed in the last day."
+        case .metalCaches: return "Compiled GPU shaders macOS keeps per app (com.apple.metal, metalfe, gpuarchiver). Rebuilt when the app next draws; left alone while the app runs."
         case .largeFiles: return "Big files in your home folder, with when you last opened them. Skips Library, apps, Photos and Music libraries, virtual machines and cloud files not on this Mac. Always review."
         case .systemLeftovers: return "Leftovers of removed apps in /Library: caches, logs, data, settings, background services. Moving them asks for your password."
         case .appRemoval: return "Apps removed with Uninstall, together with their data."
@@ -55,7 +57,7 @@ enum ScanArea: String, CaseIterable, Identifiable, Codable {
 
     static let defaults: Set<ScanArea> = [.appCaches, .appLogs, .oldVersions, .leftoverSettings,
                                            .leftoverData, .leftoverWeb, .launchAgents, .developer,
-                                           .firmware, .partialDownloads]
+                                           .metalCaches, .firmware, .partialDownloads]
 }
 
 enum Tier: Int, CaseIterable, Identifiable {

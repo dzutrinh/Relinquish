@@ -115,7 +115,8 @@ enum SelfTest {
         idx.addApp(id: "com.later.app", names: ["Later"], system: false)
         idx.addRunning(id: "com.running.app", names: ["Running"], system: false)
         let dlInUse = base.appendingPathComponent("Downloads/sub/d.opdownload")
-        let open = PathSet([busy.path, dlInUse.path])
+        let metal = base.appendingPathComponent(".MetalC")   // hidden: kept out of the large-file walk
+        let open = PathSet([busy.path, dlInUse.path, metal.appendingPathComponent("com.apple.metal/blob").path])
 
         // fake /Library with leftovers of a removed app
         let sysLib = base.appendingPathComponent("SysLibrary")
@@ -200,10 +201,20 @@ enum SelfTest {
         mk("huge.bin", under: outsideHome, data: big)
         try? fm.createSymbolicLink(at: base.appendingPathComponent("LinkDir"), withDestinationURL: outsideHome)
 
+        // Metal shader caches in a fake user cache folder
+        let six = Data(repeating: 2, count: 6_000_000)
+        mk("com.gone.app/com.apple.metal/blob", under: metal, data: six)
+        mk("com.gone.app/state.db", under: metal, data: six)
+        mk("com.running.app/com.apple.gpuarchiver/blob", under: metal, data: six)
+        mk("com.apple.WebKit.GPU+com.gone.web/com.apple.WebKit.GPU/com.apple.metalfe/blob", under: metal, data: six)
+        mk("com.apple.metal/blob", under: metal, data: six)            // shared, open in a program
+        mk("com.apple.gpuarchiver/blob", under: metal, data: six)      // shared, not open
+        mk("com.tiny.app/com.apple.metal/blob", under: metal)           // too small to list
+
         var steps: [Double] = []
         let r = Scanner(index: idx, open: open, areas: Set(ScanArea.allCases), library: lib,
                         systemCaches: sysCaches, systemLogs: sysLogs, systemLibrary: sysLib, cores: coresDir,
-                        largeFileMin: 1_000_000).scan { _, f in steps.append(f) }
+                        largeFileMin: 1_000_000, metalRoot: metal).scan { _, f in steps.append(f) }
         check(!steps.isEmpty && steps.last == 1 && zip(steps, steps.dropFirst()).allSatisfy { $0.0 <= $0.1 + 0.0001 },
               "progress rises to 100% (\(steps.count) updates)")
         func cand(_ rel: String, under root: URL? = nil) -> Candidate? {
@@ -282,6 +293,14 @@ enum SelfTest {
               "downloads: only download folders are searched")
         check(cand("Movies/big.mov", under: base)?.tier == .review && cand("Movies/big.mov", under: base)?.reason.contains("Last opened") == true,
               "large: big file needs review and shows when it was last opened")
+        check(tier("com.gone.app/com.apple.metal", under: metal) == .safe
+              && tier("com.apple.WebKit.GPU+com.gone.web/com.apple.WebKit.GPU/com.apple.metalfe", under: metal) == .safe,
+              "metal: shader caches of apps not running are safe (app folder and WebKit GPU folder)")
+        check(tier("com.running.app/com.apple.gpuarchiver", under: metal) == .blocked, "metal: cache of a running app is left alone")
+        check(tier("com.apple.metal", under: metal) == .blocked, "metal: a cache with open files is left alone")
+        check(tier("com.apple.gpuarchiver", under: metal) == .review, "metal: shared macOS caches need review")
+        check(tier("com.tiny.app/com.apple.metal", under: metal) == nil && tier("com.gone.app/state.db", under: metal) == nil
+              && tier("com.gone.app", under: metal) == nil, "metal: only Metal folders of 5 MB or more are listed")
         check(tier("Movies/small.mov", under: base) == nil, "large: files under the size setting are not listed")
         check(tier("bigpart.mov.crdownload", under: dl) == .safe && !r.candidates.contains { $0.area == .largeFiles && $0.url.lastPathComponent == "bigpart.mov.crdownload" },
               "large: unfinished downloads are listed once, as downloads")
@@ -294,7 +313,7 @@ enum SelfTest {
                           "PrivilegedHelperTools"].map { sysLib.appendingPathComponent($0) }
         let cleaner = Cleaner(library: lib, systemRoots: [sysCaches, sysLogs, coresDir], trasher: DirTrasher(dir: trash),
                               historyDir: base.appendingPathComponent("History"), adminRoots: adminRoots,
-                              adminRunner: ShellRunner(), trashDir: trash)
+                              adminRunner: ShellRunner(), trashDir: trash, metalRoot: metal)
         let forged = [
             Candidate(url: base.appendingPathComponent("Outside/precious.txt"), area: .appCaches, tier: .safe, reason: ""),
             Candidate(url: lib.appendingPathComponent("Keychains/login.keychain-db"), area: .appCaches, tier: .safe, reason: ""),
@@ -306,6 +325,14 @@ enum SelfTest {
             Candidate(url: base.appendingPathComponent(".npm"), area: .developer, tier: .safe, reason: ""),
             Candidate(url: vsx.appendingPathComponent("pub.ext-2.0.0"), area: .appCaches, tier: .safe, reason: ""),
             // new areas: only their exact locations
+            Candidate(url: metal.appendingPathComponent("com.gone.app"), area: .metalCaches, tier: .safe, reason: ""),
+            Candidate(url: metal.appendingPathComponent("com.gone.app/state.db"), area: .metalCaches, tier: .safe, reason: ""),
+            Candidate(url: metal, area: .metalCaches, tier: .safe, reason: ""),
+            Candidate(url: metal.appendingPathComponent("com.running.app/com.apple.gpuarchiver"), area: .metalCaches, tier: .safe, reason: "",
+                      owner: "com.running.app"),
+            Candidate(url: metal.appendingPathComponent("com.apple.metal"), area: .metalCaches, tier: .safe, reason: ""),
+            Candidate(url: metal.appendingPathComponent("com.tiny.app/com.apple.metal"), area: .appCaches, tier: .safe, reason: ""),
+            Candidate(url: base.appendingPathComponent("Movies/com.apple.metal"), area: .metalCaches, tier: .safe, reason: ""),
             Candidate(url: lib.appendingPathComponent("Containers/com.docker.docker/Data/vms/0/data/Docker.raw"), area: .developer, tier: .safe, reason: ""),
             Candidate(url: lib.appendingPathComponent("iTunes/iPhone Software Updates/notes.txt"), area: .firmware, tier: .safe, reason: ""),
             Candidate(url: lib.appendingPathComponent("iTunes/iPhone Software Updates"), area: .firmware, tier: .safe, reason: ""),
@@ -377,6 +404,12 @@ enum SelfTest {
               "large: refuses skipped folders, VMs, hidden folders and links even if asked")
         check(exists("Movies", under: base), "large: refuses a folder")
         check(!exists("Movies/big.mov", under: base), "large: moves a ticked large file")
+        check(!exists("com.gone.app/com.apple.metal", under: metal)
+              && !exists("com.apple.WebKit.GPU+com.gone.web/com.apple.WebKit.GPU/com.apple.metalfe", under: metal), "metal: shader caches move")
+        check(exists("com.gone.app/state.db", under: metal) && exists("com.gone.app", under: metal) && exists("com.tiny.app/com.apple.metal", under: metal),
+              "metal: refuses app folders, other files and other areas in the cache folder")
+        check(exists("com.running.app/com.apple.gpuarchiver", under: metal) && exists("com.apple.metal/blob", under: metal),
+              "metal: refuses running or open caches even if asked")
 
         // --- space recovered: right after the clean everything waits in the (fake) Trash
         let hist = base.appendingPathComponent("History")

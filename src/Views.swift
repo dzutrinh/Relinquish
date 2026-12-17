@@ -36,6 +36,7 @@ extension ScanArea {
         case .firmware: return "iphone"
         case .partialDownloads: return "arrow.down.circle.fill"
         case .largeFiles: return "scalemass.fill"
+        case .metalCaches: return "cpu.fill"
         case .systemLeftovers: return "lock.shield.fill"
         case .appRemoval: return "xmark.app.fill"
         }
@@ -56,6 +57,7 @@ extension ScanArea {
         case .firmware: return .green
         case .partialDownloads: return .yellow
         case .largeFiles: return Color(red: 0.45, green: 0.35, blue: 0.95)
+        case .metalCaches: return Color(red: 0.25, green: 0.55, blue: 0.75)
         case .systemLeftovers: return .mint
         case .appRemoval: return .red
         }
