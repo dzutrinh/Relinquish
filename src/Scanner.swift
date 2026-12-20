@@ -4,6 +4,7 @@ struct ScanResult {
     var candidates: [Candidate] = []
     var protectedCount = 0   // macOS items never offered
     var needsAdmin = 0       // system-wide items the user cannot move
+    var systemItems = 0      // root-owned leftovers a scan with System-wide leftovers ticked would add
     var unreadable = 0       // items macOS privacy protection hides from us
 }
 
@@ -70,8 +71,20 @@ final class Scanner {
             progress(s.0, 0.6 * Double(i) / Double(max(1, steps.count)))
             s.1()
         }
+        if !areas.contains(.systemLeftovers), systemLibrary != nil {
+            progress("System-wide leftovers", 0.6)
+            result.systemItems = countSystemItems()
+        }
         finish { done in progress("Measuring sizes", 0.6 + 0.4 * done) }
         return result
+    }
+
+    /// Runs the same system-wide checks the next scan would, so the number offered is the number listed.
+    private func countSystemItems() -> Int {
+        let again = areas.intersection([.systemCaches, .systemLogs]).union([.systemLeftovers])
+        let r = Scanner(index: index, open: open, areas: again, library: library, systemCaches: systemCaches, systemLogs: systemLogs,
+                        systemLibrary: systemLibrary, cores: nil, metalRoot: nil).scan()
+        return r.candidates.filter { $0.area == .systemLeftovers && $0.admin && $0.tier != .blocked }.count
     }
 
     // MARK: - Helpers

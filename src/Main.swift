@@ -26,6 +26,7 @@ struct RelinquishApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     model.refreshStats()
                     model.refreshTrash()
+                    if model.showPermissions { model.refreshPermissions() }
                 }
         }
         .commands { CommandGroup(replacing: .newItem) {} }
@@ -56,7 +57,7 @@ enum CLI {
                 print("             \(c.reason)")
             }
         }
-        print("\nprotected macOS items: \(r.protectedCount), need admin: \(r.needsAdmin), unreadable: \(r.unreadable)")
+        print("\nprotected macOS items: \(r.protectedCount), need admin: \(r.needsAdmin), system items not included: \(r.systemItems), unreadable: \(r.unreadable)")
         print("nothing was changed")
     }
 
@@ -124,7 +125,7 @@ enum CLI {
     }
 }
 
-/// Screenshot modes, never used in normal runs: LC_DEMO=welcome|scan|selected|confirm|admin|dev|recovered|uninstall|uninstall-pick|banner
+/// Screenshot modes, never used in normal runs: LC_DEMO=welcome|scan|selected|confirm|admin|dev|recovered|uninstall|uninstall-pick|banner|footer|permissions
 /// opens the window in that state ("banner" shows a made-up cleanup report; nothing is moved).
 /// LC_SHOT=<png> photographs the window after LC_SHOT_DELAY seconds (default 9) and quits.
 enum Demo {
@@ -140,6 +141,7 @@ enum Demo {
             }
         }
         if mode == "welcome" { return }
+        if mode == "permissions" { model.showPermissions = true; return }
         if mode == "recovered" { model.showRecovered = true; return }
         if mode == "uninstall" || mode == "uninstall-pick" {
             model.showUninstall = true
@@ -165,8 +167,9 @@ enum Demo {
         }
         if mode == "scan" { model.areas = Set(ScanArea.allCases); model.scan(); return }
         DispatchQueue.global().async {
-            let r = DemoData.enabled ? DemoData.scan() : CLI.scanNow(all: true)
+            let r = DemoData.enabled ? DemoData.scan(withSystem: mode != "footer") : CLI.scanNow(all: mode != "footer")
             DispatchQueue.main.async {
+                if mode == "footer" { model.areas = ScanArea.defaults }
                 model.apply(r)
                 if mode == "dev" {
                     model.focusArea = .developer

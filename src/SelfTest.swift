@@ -605,6 +605,50 @@ enum SelfTest {
             check(false, "uninstall: fixture app readable")
         }
 
+        // --- system items footer: the number offered is the number the next scan lists
+        do {
+            let fl = base.appendingPathComponent("FooterLibrary")
+            mk("Caches/com.gone.cache/x", under: fl); mk("Caches/com.apple.thing/x", under: fl)
+            mk("Caches/com.installed.app/x", under: fl); mk("Caches/PlainName/x", under: fl)
+            mk("Application Support/GoneFooter/x", under: fl); mk("Application Support/Apple/x", under: fl)
+            mk("Application Support/BusyFooter/open.db", under: fl)
+            mk("Preferences/com.gone.footer.plist", under: fl); mk("Preferences/com.installed.app.plist", under: fl)
+            let dirs = ["Caches", "Application Support", "Preferences"].map { fl.appendingPathComponent($0).path }
+            func mode(_ m: Int) { for d in dirs { try? fm.setAttributes([.posixPermissions: m], ofItemAtPath: d) } }
+            mode(0o555)   // not writable, like the root-owned folders in /Library
+            defer { mode(0o755) }
+            let fOpen = PathSet([fl.appendingPathComponent("Application Support/BusyFooter/open.db").path])
+            func scan(_ a: Set<ScanArea>) -> ScanResult {
+                Scanner(index: idx, open: fOpen, areas: a, library: lib, systemCaches: fl.appendingPathComponent("Caches"), systemLogs: nil,
+                        systemLibrary: fl, cores: nil, metalRoot: nil).scan()
+            }
+            func listed(_ r: ScanResult) -> [Candidate] { r.candidates.filter { $0.area == .systemLeftovers && $0.tier != .blocked } }
+            let off = scan([.appLogs]), on = scan([.appLogs, .systemLeftovers])
+            check(off.systemItems == 3 && listed(on).count == 3 && listed(on).allSatisfy(\.admin),
+                  "footer: counts only removed apps' items, not Apple's, installed apps' or open ones (\(off.systemItems))")
+            check(listed(off).isEmpty && on.systemItems == 0, "footer: not listed before, nothing left to offer after")
+            let off2 = scan([.systemCaches]), on2 = scan([.systemCaches, .systemLeftovers])
+            check(off2.systemItems == listed(on2).count && off2.systemItems == 4 && off2.needsAdmin > 0,
+                  "footer: count matches the next scan with System caches ticked too (\(off2.systemItems))")
+            check(AppModel.offered(3, scanned: true, areas: [.appCaches]) == 3 && AppModel.offered(3, scanned: false, areas: [.appCaches]) == 0
+                  && AppModel.offered(3, scanned: true, areas: [.systemLeftovers]) == 0 && AppModel.offered(0, scanned: true, areas: []) == 0,
+                  "footer: shown only after a scan, with the area off and something to include")
+        }
+
+        // --- permissions: states from fixed inputs, never from this Mac
+        check(Permission.administratorState(groups: [20, 80]) == .allowed && Permission.administratorState(groups: [20]) == .notAllowed
+              && Permission.administratorState(groups: nil) == .unknown, "permissions: administrator account from the admin group")
+        check(Permission.fullDiskState(openError: 0) == .allowed && Permission.fullDiskState(openError: EPERM) == .notAllowed
+              && Permission.fullDiskState(openError: ENOENT) == .unknown && Permission.fullDiskState(openError: EACCES) == .unknown,
+              "permissions: Full Disk Access; other errors are not read as a refusal")
+        check(Permission.finderState(0) == .allowed && Permission.finderState(-1743) == .notAllowed && Permission.finderState(-1744) == .notAsked
+              && Permission.finderState(-600) == .unknown, "permissions: Finder control, including not asked yet and Finder not running")
+        check(Permission.openError(mk("probe.txt", under: base).path) == 0 && Permission.openError(base.path + "/missing") == ENOENT,
+              "permissions: the disk check only opens a file")
+        check(Permission.administrator.advice(.notAllowed)?.contains("name and password") == true
+              && Permission.appManagement.label(.unknown) == "Can't be checked", "permissions: wording for other accounts and App Management")
+        check(Permission.allCases.filter { $0.settings == nil } == [.administrator], "permissions: each privacy row has a settings pane")
+
         // --- migration from the old name
         do {
             let nd = MemoryPrefs(), od = MemoryPrefs(["scanAreas": ["appCaches", "developer"]])

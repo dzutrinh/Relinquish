@@ -14,7 +14,11 @@ enum DemoData {
         return c
     }
 
-    static func scan() -> ScanResult {
+    static let permissions: [Permission: Permission.State] =
+        [.administrator: .allowed, .fullDisk: .notAllowed, .appManagement: .unknown, .finder: .notAsked]
+
+    /// withSystem false: the result of a scan without System-wide leftovers, for the footer.
+    static func scan(withSystem: Bool = true) -> ScanResult {
         var r = ScanResult()
         r.candidates = [
             item("Library/Caches/com.spotify.client", .appCaches, .safe, "Cache; the app rebuilds it when needed.", 812 * mb),
@@ -68,6 +72,10 @@ enum DemoData {
                  "Code is running. Quit it and scan again to clean this.", 90 * mb, app: "Visual Studio Code"),
         ]
         r.protectedCount = 640
+        if !withSystem {
+            r.candidates.removeAll { $0.area == .systemLeftovers }
+            r.systemItems = 7
+        }
         return r
     }
 

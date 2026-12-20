@@ -23,7 +23,7 @@ final class AppModel: ObservableObject {
     @Published var status = "Tick what to scan, then press Scan."
     @Published var scanned = false
     @Published var protectedCount = 0
-    @Published var needsAdmin = 0
+    @Published var systemItems = 0
     @Published var unreadable = 0
     @Published var filter = ""
     @Published var focusArea: ScanArea?
@@ -36,6 +36,8 @@ final class AppModel: ObservableObject {
     @Published var trashSize: Int64?
     @Published var trashCount: Int?
     @Published var showRecovered = false
+    @Published var showPermissions = false
+    @Published var permissions: [Permission: Permission.State] = [:]
     // Uninstall panel
     @Published var showUninstall = false
     @Published var apps: [InstalledApp] = []
@@ -135,6 +137,28 @@ final class AppModel: ObservableObject {
         if busy { return status }
         if !scanned { return "Not scanned yet" }
         return "\(candidates.count) items found · \(Fmt.bytes(totalBytes))"
+    }
+
+    /// How many system items the footer offers to include; 0 hides it.
+    var systemItemsOffered: Int { AppModel.offered(systemItems, scanned: scanned, areas: areas) }
+
+    static func offered(_ n: Int, scanned: Bool, areas: Set<ScanArea>) -> Int {
+        scanned && !areas.contains(.systemLeftovers) ? n : 0
+    }
+
+    /// Ticks System-wide leftovers and scans again. Selects nothing.
+    func includeSystemItems() {
+        guard !busy else { return }
+        areas.insert(.systemLeftovers)
+        scan()
+    }
+
+    func refreshPermissions() {
+        if DemoData.enabled { permissions = DemoData.permissions; return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let p = Permission.readAll()
+            DispatchQueue.main.async { self.permissions = p }
+        }
     }
 
     var adminSelected: Int { selectedItems.filter(\.admin).count }
@@ -358,7 +382,7 @@ final class AppModel: ObservableObject {
         selection = []   // never pre-select: the user picks every item
         expanded = Set(Tier.allCases.flatMap { t in groups(t).filter { t == .review || $0.items.count <= 3 }.map(\.id) })
         protectedCount = result.protectedCount
-        needsAdmin = result.needsAdmin
+        systemItems = result.systemItems
         unreadable = result.unreadable
         scanned = true
         busy = false

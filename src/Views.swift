@@ -137,10 +137,11 @@ struct Sidebar: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        List(selection: Binding(get: { model.showUninstall ? "uninstall" : model.showRecovered ? "recovered" : model.focusArea?.rawValue ?? "all" },
+        List(selection: Binding(get: { model.showUninstall ? "uninstall" : model.showPermissions ? "permissions" : model.showRecovered ? "recovered" : model.focusArea?.rawValue ?? "all" },
                                 set: { tag in
                                     model.showRecovered = tag == "recovered"
                                     model.showUninstall = tag == "uninstall"
+                                    model.showPermissions = tag == "permissions"
                                     if model.showUninstall && model.apps.isEmpty { model.loadApps() }
                                     model.focusArea = tag.flatMap(ScanArea.init(rawValue:))
                                 })) {
@@ -159,6 +160,11 @@ struct Sidebar: View {
                     Text("Uninstall Apps")
                 }
                 .tag("uninstall")
+                HStack(spacing: 8) {
+                    SymbolTile(symbol: "hand.raised.fill", color: .blue)
+                    Text("Permissions")
+                }
+                .tag("permissions")
             }
             Section("History") {
                 HStack(spacing: 8) {
@@ -279,6 +285,9 @@ struct Detail: View {
             if let b = model.banner { Banner(model: model, report: b) }
             if model.showUninstall {
                 UninstallView(model: model)
+            } else if model.showPermissions {
+                PermissionsView(model: model)
+                    .onAppear { model.refreshPermissions() }
             } else if model.showRecovered {
                 RecoveredView(model: model)
                     .onAppear { model.refreshStats(); model.refreshTrash() }
@@ -286,10 +295,12 @@ struct Detail: View {
                 if model.busy { Working(model: model) } else { Welcome(model: model) }
             } else if model.candidates.isEmpty {
                 AllClean(model: model)
+                SystemFooter(model: model)
             } else {
                 Summary(model: model)
                 Divider()
                 Results(model: model)
+                SystemFooter(model: model)
             }
         }
         .frame(minWidth: 600)

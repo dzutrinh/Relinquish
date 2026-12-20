@@ -120,9 +120,22 @@ The **Trash** box at the bottom of the sidebar shows what is in the Trash. **Emp
 
 ## System-wide leftovers
 
+This area is not in the recommended set. When a scan without it finds leftovers of removed apps in `/Library`, a bar under the results offers to include them: **Include … system items** ticks the area and scans again. Nothing is ticked for you, and no password is asked until you confirm a move.
+
 Items in `/Library` belong to the system, so they show a lock (hover it: *Requires admin privileges*). When you move them, macOS shows its own password dialog once for the whole batch. Relinquish never sees your password, and cancelling the dialog moves nothing.
 
 Each item is checked again with administrator rights right before it moves: it must still exist, no program may have files open inside it, and nothing in the Trash may already have its name. Nothing is ever overwritten. Restore puts these items back the same way.
+
+## Permissions
+
+**Permissions** in the sidebar shows what macOS lets Relinquish do, with a button to the matching System Settings page. Looking never makes macOS ask for anything.
+
+| Permission | What it is for |
+|---|---|
+| Administrator account | moving system-wide items in `/Library`; from a standard account, an administrator's name and password are needed |
+| Full Disk Access | reading folders macOS keeps private, and the Trash's size (optional) |
+| App Management | uninstalling apps; macOS does not let apps check this one, so its state is not shown |
+| Finder control | Empty Trash; macOS asks the first time |
 
 ## Privacy
 
