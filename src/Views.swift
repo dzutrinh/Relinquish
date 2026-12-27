@@ -137,66 +137,69 @@ struct Sidebar: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        List(selection: Binding(get: { model.showUninstall ? "uninstall" : model.showPermissions ? "permissions" : model.showRecovered ? "recovered" : model.focusArea?.rawValue ?? "all" },
-                                set: { tag in
-                                    model.showRecovered = tag == "recovered"
-                                    model.showUninstall = tag == "uninstall"
-                                    model.showPermissions = tag == "permissions"
-                                    if model.showUninstall && model.apps.isEmpty { model.loadApps() }
-                                    model.focusArea = tag.flatMap(ScanArea.init(rawValue:))
-                                })) {
-            Section("Results") {
-                HStack(spacing: 8) {
-                    SymbolTile(symbol: "square.grid.2x2.fill", color: .accentColor)
-                    Text("All Results")
-                    Spacer()
-                    if model.scanned { Text(Fmt.bytes(model.totalBytes)).foregroundColor(.secondary).monospacedDigit() }
+        // stacked, not inset: the scan areas must not scroll behind the Trash box
+        VStack(spacing: 0) {
+            List(selection: Binding(get: { model.showUninstall ? "uninstall" : model.showPermissions ? "permissions" : model.showRecovered ? "recovered" : model.focusArea?.rawValue ?? "all" },
+                                    set: { tag in
+                                        model.showRecovered = tag == "recovered"
+                                        model.showUninstall = tag == "uninstall"
+                                        model.showPermissions = tag == "permissions"
+                                        if model.showUninstall && model.apps.isEmpty { model.loadApps() }
+                                        model.focusArea = tag.flatMap(ScanArea.init(rawValue:))
+                                    })) {
+                Section("Results") {
+                    HStack(spacing: 8) {
+                        SymbolTile(symbol: "square.grid.2x2.fill", color: .accentColor)
+                        Text("All Results")
+                        Spacer()
+                        if model.scanned { Text(Fmt.bytes(model.totalBytes)).foregroundColor(.secondary).monospacedDigit() }
+                    }
+                    .tag("all")
                 }
-                .tag("all")
-            }
-            Section("Tools") {
-                HStack(spacing: 8) {
-                    SymbolTile(symbol: "xmark.app.fill", color: .red)
-                    Text("Uninstall Apps")
+                Section("Tools") {
+                    HStack(spacing: 8) {
+                        SymbolTile(symbol: "xmark.app.fill", color: .red)
+                        Text("Uninstall Apps")
+                    }
+                    .tag("uninstall")
+                    HStack(spacing: 8) {
+                        SymbolTile(symbol: "hand.raised.fill", color: .blue)
+                        Text("Permissions")
+                    }
+                    .tag("permissions")
                 }
-                .tag("uninstall")
-                HStack(spacing: 8) {
-                    SymbolTile(symbol: "hand.raised.fill", color: .blue)
-                    Text("Permissions")
+                Section("History") {
+                    HStack(spacing: 8) {
+                        SymbolTile(symbol: "chart.bar.fill", color: Tier.safe.color)
+                        Text("Space Recovered")
+                        Spacer()
+                        if model.stats.recovered > 0 {
+                            Text(Fmt.bytes(model.stats.recovered)).foregroundColor(.secondary).monospacedDigit()
+                        }
+                    }
+                    .tag("recovered")
                 }
-                .tag("permissions")
-            }
-            Section("History") {
-                HStack(spacing: 8) {
-                    SymbolTile(symbol: "chart.bar.fill", color: Tier.safe.color)
-                    Text("Space Recovered")
-                    Spacer()
-                    if model.stats.total > 0 {
-                        Text(Fmt.bytes(model.stats.total)).foregroundColor(.secondary).monospacedDigit()
+                Section {
+                    ForEach(ScanArea.scannable) { a in AreaRow(model: model, area: a).tag(a.rawValue) }
+                } header: {
+                    HStack {
+                        Text("Scan")
+                        Spacer()
+                        Menu {
+                            Button("Tick All") { ScanArea.scannable.forEach { model.toggleArea($0, true) } }
+                            Button("Recommended") { model.areas = ScanArea.defaults }
+                            Divider()
+                            LargeSizeMenu(model: model)
+                        } label: { Image(systemName: "ellipsis.circle") }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
                     }
                 }
-                .tag("recovered")
             }
-            Section {
-                ForEach(ScanArea.scannable) { a in AreaRow(model: model, area: a).tag(a.rawValue) }
-            } header: {
-                HStack {
-                    Text("Scan")
-                    Spacer()
-                    Menu {
-                        Button("Tick All") { ScanArea.scannable.forEach { model.toggleArea($0, true) } }
-                        Button("Recommended") { model.areas = ScanArea.defaults }
-                        Divider()
-                        LargeSizeMenu(model: model)
-                    } label: { Image(systemName: "ellipsis.circle") }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                }
-            }
+            .listStyle(.sidebar)
+            .modifier(SolidForShots())
+            TrashCard(model: model).padding(10)
         }
-        .listStyle(.sidebar)
-        .modifier(SolidForShots())
-        .safeAreaInset(edge: .bottom) { TrashCard(model: model).padding(10) }
     }
 }
 
@@ -798,21 +801,40 @@ struct RecoveredView: View {
                     VStack(spacing: 10) {
                         Image(systemName: "chart.bar").font(.system(size: 40)).foregroundColor(.secondary)
                         Text("Nothing recovered yet").font(.title3).fontWeight(.semibold)
-                        Text("Space you clean shows up here, grouped by category.").foregroundColor(.secondary)
+                        Text("Space you clean shows up here once the Trash is emptied.").foregroundColor(.secondary)
+                        if model.countFrom != nil {
+                            Button("Count Every Cleanup Again") { model.countEverything() }.padding(.top, 6)
+                        }
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 80)
                 } else {
                     RecoveredHero(model: model, s: s)
-                    Card(title: "By category") {
-                        let total = max(1, s.total)
-                        let top = max(1, s.categories.map(\.total).max() ?? 1)
-                        ForEach(s.categories) { c in CategoryRow(c: c, top: top, total: total) }
+                    HStack {
+                        Text("Caches come back after cleaning. Space Recovered counts each place once, at its largest; Cleaned in total counts every cleanup.")
+                            .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 16)
+                        if model.countFrom != nil {
+                            Button("Count Every Cleanup") { model.countEverything() }
+                        }
+                        Button("Reset Counter…") { model.confirmReset = true }
+                    }
+                    .controlSize(.small)
+                    let cats = s.categories.filter { $0.recovered > 0 }
+                    if !cats.isEmpty {
+                        Card(title: "By category") {
+                            let top = max(1, cats.map(\.recovered).max() ?? 1)
+                            ForEach(cats) { c in CategoryRow(c: c, top: top, total: s.recovered) }
+                        }
                     }
                     Card(title: "Cleanups") {
                         ForEach(Array(s.sessions.enumerated()), id: \.element.id) { i, x in
                             if i > 0 { Divider() }
                             SessionRow(x: x)
                         }
+                    }
+                    if s.inTrash > 0 {
+                        Label("\(Fmt.bytes(s.inTrash)) still in the Trash counts once you empty it.", systemImage: "trash")
+                            .font(.caption).foregroundColor(.secondary)
                     }
                     if s.restored > 0 {
                         Label("\(Fmt.bytes(s.restored)) you put back with Restore is not counted.", systemImage: "arrow.uturn.backward")
@@ -824,10 +846,16 @@ struct RecoveredView: View {
             .frame(maxWidth: 860, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .alert("Start counting again from now?", isPresented: $model.confirmReset) {
+            Button("Reset Counter") { model.resetCounter() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Earlier cleanups are no longer counted. Their logs are kept, so Restore still works and you can count them again later.")
+        }
     }
 }
 
-/// The headline: total recovered, with a few figures beside it.
+/// The headline: space recovered, with a few figures beside it.
 struct RecoveredHero: View {
     @ObservedObject var model: AppModel
     let s: RecoveredStats
@@ -836,22 +864,23 @@ struct RecoveredHero: View {
         HStack(alignment: .center, spacing: 24) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Space Recovered").font(.headline).foregroundColor(.secondary)
-                Text(Fmt.bytes(s.total))
+                Text(Fmt.bytes(s.recovered))
                     .font(.system(size: 46, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(RecoveredGradient.track)
-                Text(model.firstRun.map { "since you first ran Relinquish on \($0.formatted(date: .long, time: .omitted))" }
+                Text(model.countFrom.map { "since you reset the counter on \($0.formatted(date: .long, time: .omitted))" }
+                     ?? model.firstRun.map { "since you first ran Relinquish on \($0.formatted(date: .long, time: .omitted))" }
                      ?? "since you first ran Relinquish")
                     .font(.callout).foregroundColor(.secondary)
             }
             Spacer(minLength: 16)
             HStack(spacing: 0) {
-                Figure(value: "\(s.items)", label: s.items == 1 ? "item" : "items")
+                Figure(value: Fmt.bytes(s.freed), label: "cleaned in total")
                 Divider().frame(height: 44)
                 Figure(value: "\(s.sessions.count)", label: s.sessions.count == 1 ? "cleanup" : "cleanups")
-                if let top = s.categories.first {
+                if let top = s.categories.first, top.recovered > 0 {
                     Divider().frame(height: 44)
-                    Figure(value: sharePercent(top.total, of: s.total), label: top.area.title)
+                    Figure(value: sharePercent(top.recovered, of: s.recovered), label: top.area.title)
                 }
             }
         }
@@ -872,7 +901,7 @@ struct Figure: View {
 
     var body: some View {
         VStack(spacing: 3) {
-            Text(value).font(.system(size: 22, weight: .semibold, design: .rounded)).monospacedDigit()
+            Text(value).font(.system(size: 22, weight: .semibold, design: .rounded)).monospacedDigit().lineLimit(1).fixedSize()
             Text(label).font(.caption).foregroundColor(.secondary).lineLimit(1)
         }
         .frame(minWidth: 96)
@@ -932,18 +961,18 @@ struct CategoryRow: View {
             }
             .frame(width: 170, alignment: .leading)
             GeometryReader { g in
-                let w = max(4, CGFloat(Double(c.total) / Double(top)) * g.size.width)
+                let w = max(4, CGFloat(Double(c.recovered) / Double(top)) * g.size.width)
                 RecoveredGradient.track
                     .frame(width: g.size.width)
                     .mask(HStack { RoundedRectangle(cornerRadius: 4).frame(width: w); Spacer(minLength: 0) })
             }
             .frame(height: 10)
-            Text(Fmt.bytes(c.total)).monospacedDigit().frame(width: 80, alignment: .trailing)
-            Text(sharePercent(c.total, of: total))
+            Text(Fmt.bytes(c.recovered)).monospacedDigit().frame(width: 80, alignment: .trailing)
+            Text(sharePercent(c.recovered, of: total))
                 .font(.callout).monospacedDigit().foregroundColor(.secondary).frame(width: 44, alignment: .trailing)
         }
         .contentShape(Rectangle())
-        .help("\(c.area.title): \(Fmt.bytes(c.total)) in \(itemsText(c.items))")
+        .help("\(c.area.title): \(Fmt.bytes(c.recovered)) in \(itemsText(c.items)), \(Fmt.bytes(c.freed)) cleaned in total")
     }
 }
 
@@ -952,9 +981,9 @@ struct SessionRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: restored ? "arrow.uturn.backward.circle.fill" : "checkmark.circle.fill")
+            Image(systemName: restored ? "arrow.uturn.backward.circle.fill" : x.inTrash > 0 ? "trash.circle.fill" : "checkmark.circle.fill")
                 .font(.system(size: 18))
-                .foregroundColor(restored ? .secondary : Tier.safe.color)
+                .foregroundColor(restored || x.inTrash > 0 ? .secondary : Tier.safe.color)
             VStack(alignment: .leading, spacing: 1) {
                 Text(x.date.formatted(date: .abbreviated, time: .shortened))
                 Text(detail).font(.caption).foregroundColor(.secondary)
@@ -966,7 +995,8 @@ struct SessionRow: View {
                     .padding(.horizontal, 7).padding(.vertical, 2)
                     .background(Capsule().fill(Color.secondary.opacity(0.14)))
             }
-            Text(Fmt.bytes(x.freed + x.inTrash)).monospacedDigit().frame(width: 80, alignment: .trailing)
+            Text(Fmt.bytes(x.freed + x.inTrash)).monospacedDigit()
+                .foregroundColor(x.inTrash > 0 ? .secondary : .primary).frame(width: 80, alignment: .trailing)
         }
         .padding(.vertical, 2)
     }
@@ -977,6 +1007,7 @@ struct SessionRow: View {
         if x.state == .restored { return "\(itemsText(x.restoredItems)) put back with Restore" }
         var s = itemsText(x.items)
         if x.admin > 0 { s += " · \(x.admin) system-wide" }
+        if x.inTrash > 0 { s += " · \(x.freed > 0 ? Fmt.bytes(x.inTrash) + " " : "")still in the Trash" }
         if x.restoredItems > 0 { s += " · \(x.restoredItems) put back" }
         return s
     }

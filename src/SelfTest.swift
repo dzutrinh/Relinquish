@@ -417,7 +417,8 @@ enum SelfTest {
         check(st1.inTrash == rep.bytes && st1.freed == 0 && st1.items == rep.done.count, "recovered: cleaned space counts as in the Trash")
         check(st1.categories.contains { $0.area == .appCaches } && st1.categories.contains { $0.area == .systemLeftovers },
               "recovered: grouped by category")
-        check(st1.categories.reduce(Int64(0)) { $0 + $1.total } == st1.total, "recovered: categories add up to the total")
+        check(st1.recovered == 0, "recovered: nothing counts while it is still in the Trash")
+        check(RecoveredStats.load(from: base.appendingPathComponent("NoHistory")).recovered == 0, "recovered: a first run starts at zero")
 
         // --- Trash states outside the app: Finder's Put Back, emptying, a cache the app rebuilt
         do {
@@ -444,7 +445,7 @@ enum SelfTest {
         check(exists("Caches/com.gone.app") && exists("Application Support/Installed App/versions/1.0.0"), "items are back in place")
         check(!cleaner.canRestore, "a restored log is not reused")
         let st2 = RecoveredStats.load(from: hist)
-        check(st2.total == 0 && st2.restored == rep.bytes && st2.sessions.first?.state == .restored,
+        check(st2.recovered == 0 && st2.freed == 0 && st2.restored == rep.bytes && st2.sessions.first?.state == .restored,
               "recovered: restored items are not counted")
 
         // --- logs written before categories were kept, then emptied
@@ -464,6 +465,21 @@ enum SelfTest {
         check(st3.freed == 1378 && st3.inTrash == 0, "recovered: an emptied cleanup counts as freed")
         check(cat(.appCaches) == 1050 && cat(.systemCaches) == 300 && cat(.oldVersions) == 20
               && cat(.leftoverSettings) == 4 && cat(.systemLeftovers) == 4, "recovered: categories inferred for old logs")
+        check(st3.categories.reduce(Int64(0)) { $0 + $1.recovered } == st3.recovered && st3.recovered == 1378,
+              "recovered: categories add up to the headline")
+        // the same cache cleaned three times: counted once at its largest, but every time in the total
+        let again = base.appendingPathComponent("AgainHistory")
+        try? fm.createDirectory(at: again, withIntermediateDirectories: true)
+        for (i, size) in [700, 900, 400].enumerated() {
+            let one = HistorySession(date: Date(timeIntervalSince1970: 1_800_000_000 + Double(i) * 86_400), items: [
+                HistoryItem(original: FS.library.path + "/Caches/com.gone.legacy", trashed: "/nonexistent/x\(i)", size: Int64(size), area: "appCaches")])
+            if let data = try? Cleaner.encoder.encode(one) { try? data.write(to: again.appendingPathComponent("s\(i).json")) }
+        }
+        let rep3 = RecoveredStats.load(from: again)
+        check(rep3.recovered == 900 && rep3.freed == 2000 && rep3.categories.first?.items == 1, "recovered: a rebuilt cache counts once, at its largest")
+        let reset = RecoveredStats.load(from: again, since: Date(timeIntervalSince1970: 1_800_000_000 + 86_400))
+        check(reset.recovered == 400 && reset.freed == 400 && reset.sessions.count == 1, "recovered: Reset Counter leaves out earlier cleanups")
+        check((try? fm.contentsOfDirectory(atPath: again.path))?.count == 3, "recovered: Reset Counter keeps the logs")
         check(st3.sessions.first?.state == .freed && st3.sessions.first?.admin == 1, "recovered: newest cleanup first, system-wide counted")
 
         check(exists("Application Support/GoneSysVendor", under: sysLib) && exists("Preferences/com.gone.sysapp.plist", under: sysLib),

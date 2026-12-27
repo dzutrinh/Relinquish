@@ -39,6 +39,16 @@ struct PermissionsView: View {
                     Text("What macOS lets Relinquish do. Only you can change these, in System Settings.")
                         .font(.callout).foregroundColor(.secondary)
                 }
+                Card(title: "Moving system items") {
+                    VStack(alignment: .leading, spacing: 9) {
+                        StepRow(n: 1, text: "Tick **System-wide leftovers** in the sidebar and scan.")
+                        StepRow(n: 2, text: "Items that need an administrator show a lock \(Image(systemName: "lock.fill")). Tick the ones you want gone.")
+                        StepRow(n: 3, text: "Press **Move to Trash…**, check the list and confirm.")
+                        StepRow(n: 4, text: "macOS asks for your password, once for the whole list. Cancel, and no system item moves.")
+                    }
+                    Text("There is nothing to unlock first: Relinquish never sees your password and keeps no administrator rights. If no locks appear after a scan, it found no system items to move.")
+                        .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 Card(title: "On this Mac") {
                     ForEach(Array(Permission.allCases.enumerated()), id: \.element) { i, p in
                         if i > 0 { Divider() }
@@ -50,6 +60,21 @@ struct PermissionsView: View {
             .frame(maxWidth: 860, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+    }
+}
+
+/// One numbered step.
+struct StepRow: View {
+    let n: Int
+    let text: LocalizedStringKey
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("\(n)").font(.system(size: 12, weight: .bold, design: .rounded)).foregroundColor(.white)
+                .frame(width: 20, height: 20).background(Circle().fill(Color.accentColor))
+            Text(text).fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

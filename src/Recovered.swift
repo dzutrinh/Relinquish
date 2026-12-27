@@ -24,24 +24,26 @@ struct RecoveredStats {
         let area: ScanArea
         var freed: Int64 = 0
         var inTrash: Int64 = 0
-        var items = 0
+        var recovered: Int64 = 0    // share of the headline: each place once, at its largest
+        var items = 0               // places counted in it
         var id: String { area.rawValue }
-        var total: Int64 { freed + inTrash }
     }
 
     var sessions: [Session] = []
     var categories: [Category] = []
-    var freed: Int64 = 0
-    var inTrash: Int64 = 0
+    var freed: Int64 = 0        // cleaned in total: every cleanup, rebuilt caches again each time
+    var recovered: Int64 = 0    // the headline: each place once, at its largest
+    var inTrash: Int64 = 0      // not counted yet
     var restored: Int64 = 0
     var items = 0
 
-    var total: Int64 { freed + inTrash }
-
     /// Freed = the Trash was emptied (by this app, or the item is no longer in the Trash).
     /// In Trash = still there, so the space comes back only when the Trash is emptied.
-    static func load(from dir: URL, fm: FileManager = .default) -> RecoveredStats {
+    /// Recovered counts a place cleaned again and again (a rebuilt cache) once, at its largest.
+    /// `since`: leave out cleanups up to that moment (Reset Counter); their logs stay.
+    static func load(from dir: URL, since: Date? = nil, fm: FileManager = .default) -> RecoveredStats {
         var out = RecoveredStats()
+        var largest: [String: (size: Int64, area: ScanArea)] = [:]
         var cats: [ScanArea: Category] = [:]
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
@@ -49,6 +51,7 @@ struct RecoveredStats {
             .filter { $0.pathExtension == "json" }
         for f in files {
             guard let data = try? Data(contentsOf: f), let s = try? dec.decode(HistorySession.self, from: data) else { continue }
+            if let since = since, s.date <= since { continue }
             let name = f.lastPathComponent
             let emptied = name.hasSuffix(".emptied.json")
             let legacyRestored = name.hasSuffix(".restored.json") && !s.items.contains { $0.restored != nil }
@@ -62,8 +65,11 @@ struct RecoveredStats {
                 }
                 let area = item.area.flatMap(ScanArea.init(rawValue:)) ?? RecoveredStats.inferArea(item.original)
                 var cat = cats[area] ?? Category(area: area)
-                if stillThere { inTrash += item.size; cat.inTrash += item.size } else { freed += item.size; cat.freed += item.size }
-                cat.items += 1
+                if stillThere { inTrash += item.size; cat.inTrash += item.size } else {
+                    freed += item.size
+                    cat.freed += item.size
+                    if item.size >= largest[item.original]?.size ?? 0 { largest[item.original] = (item.size, area) }
+                }
                 cats[area] = cat
                 n += 1
                 if item.admin == true { admin += 1 }
@@ -75,7 +81,12 @@ struct RecoveredStats {
             out.items += n
         }
         out.sessions.sort { $0.date > $1.date }
-        out.categories = cats.values.filter { $0.items > 0 }.sorted { $0.total > $1.total }
+        for place in largest.values {
+            cats[place.area]?.recovered += place.size
+            cats[place.area]?.items += 1
+            out.recovered += place.size
+        }
+        out.categories = cats.values.sorted { $0.recovered > $1.recovered }
         return out
     }
 

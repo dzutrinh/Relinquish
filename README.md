@@ -66,7 +66,7 @@ Select the areas to scan in the sidebar; your choice is saved.
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/recovered.png" width="840" alt="Space Recovered: the total recovered with items, cleanups and top category, a bar and share per category, and every cleanup">
+  <img src="docs/screenshots/recovered.png" width="840" alt="Space Recovered: the space recovered and the total cleaned, a bar and share per category, and every cleanup">
 </p>
 
 <p align="center">

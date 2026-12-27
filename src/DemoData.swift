@@ -89,17 +89,19 @@ enum DemoData {
         }
         var s = RecoveredStats()
         s.sessions = [
-            session(2, 14, freed: 0, inTrash: 1_310 * mb),
+            session(2, 14, freed: 0, inTrash: 1_270 * mb),
             session(19, 6, freed: 0, restored: 40 * mb, back: 6),
             session(33, 41, freed: 3_870 * mb, admin: 3),
             session(74, 128, freed: 5_240 * mb),
         ]
         let cats: [(ScanArea, Int64, Int64, Int)] = [
-            (.developer, 4_020, 640, 22), (.appCaches, 3_150, 410, 71), (.oldVersions, 820, 0, 6),
+            (.developer, 4_020, 640, 22), (.appCaches, 3_230, 410, 71), (.oldVersions, 820, 0, 6),
             (.systemCaches, 610, 120, 38), (.appLogs, 180, 60, 29), (.leftoverData, 160, 0, 4),
             (.leftoverWeb, 90, 40, 13), (.systemLeftovers, 1, 0, 3), (.leftoverSettings, 1, 0, 3),
         ]
-        s.categories = cats.map { RecoveredStats.Category(area: $0.0, freed: $0.1 * mb, inTrash: $0.2 * mb, items: $0.3) }
+        s.categories = cats.map { RecoveredStats.Category(area: $0.0, freed: $0.1 * mb, inTrash: $0.2 * mb,
+                                                              recovered: ($0.0 == .developer || $0.0 == .appCaches ? $0.1 * 7 / 10 : $0.1) * mb, items: $0.3) }
+        s.recovered = s.categories.reduce(0) { $0 + $1.recovered }
         s.freed = s.categories.reduce(0) { $0 + $1.freed }
         s.inTrash = s.categories.reduce(0) { $0 + $1.inTrash }
         s.restored = 40 * mb

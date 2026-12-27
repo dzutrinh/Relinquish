@@ -63,8 +63,8 @@ enum CLI {
 
     /// Read-only: the Space Recovered numbers, per cleanup.
     static func stats() {
-        let s = RecoveredStats.load(from: Cleaner().historyDir)
-        print("recovered \(Fmt.bytes(s.total)), freed \(Fmt.bytes(s.freed)), in Trash \(Fmt.bytes(s.inTrash)), restored \(Fmt.bytes(s.restored))")
+        let s = RecoveredStats.load(from: Cleaner().historyDir, since: UserDefaults.standard.object(forKey: "countFrom") as? Date)
+        print("recovered \(Fmt.bytes(s.recovered)), cleaned in total \(Fmt.bytes(s.freed)), in Trash \(Fmt.bytes(s.inTrash)), restored \(Fmt.bytes(s.restored))")
         for x in s.sessions {
             print("  \(x.id)  items \(x.items)  freed \(Fmt.bytes(x.freed))  inTrash \(Fmt.bytes(x.inTrash))  restored \(Fmt.bytes(x.restored))  state \(x.state)")
         }

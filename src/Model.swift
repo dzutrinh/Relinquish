@@ -54,6 +54,8 @@ final class AppModel: ObservableObject {
     let finder = AppFinder.live
     @Published var stats = RecoveredStats()
     @Published var firstRun: Date?
+    @Published var countFrom: Date?      // set by Reset Counter; nil = count every cleanup
+    @Published var confirmReset = false
 
     let cleaner = Cleaner()
     let trash = TrashBin.user
@@ -78,14 +80,27 @@ final class AppModel: ObservableObject {
     }
 
     private let firstRunKey = "firstRun"
+    private let countFromKey = "countFrom"
+
+    /// Starts Space Recovered again from now. The cleanup logs stay, so Restore keeps working.
+    func resetCounter() { setCountFrom(Date()) }
+    func countEverything() { setCountFrom(nil) }
+
+    private func setCountFrom(_ d: Date?) {
+        countFrom = d
+        if persistAreas { UserDefaults.standard.set(d, forKey: countFromKey) }
+        refreshStats()
+    }
 
     /// Re-reads the cleanup logs; the first-run date is the earlier of the stored date and the oldest log.
     func refreshStats() {
         if DemoData.enabled { stats = DemoData.stats(); firstRun = DemoData.firstRun; return }
         let dir = cleaner.historyDir
+        let since = UserDefaults.standard.object(forKey: countFromKey) as? Date
         DispatchQueue.global(qos: .utility).async {
-            let s = RecoveredStats.load(from: dir)
+            let s = RecoveredStats.load(from: dir, since: since)
             DispatchQueue.main.async {
+                self.countFrom = since
                 self.stats = s
                 let stored = UserDefaults.standard.object(forKey: self.firstRunKey) as? Date
                 let first = ([stored, s.sessions.last?.date].compactMap { $0 } + [Date()]).min()!
